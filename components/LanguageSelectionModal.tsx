@@ -8,12 +8,14 @@ interface LanguageSelectionModalProps {
   isOpen: boolean;
   onClose?: () => void;
   isFirstTime?: boolean;
+  onLanguageConfirmed?: (lang: Language) => void;
 }
 
 export default function LanguageSelectionModal({
   isOpen,
   onClose,
   isFirstTime = false,
+  onLanguageConfirmed,
 }: LanguageSelectionModalProps) {
   const { language, setLanguage, setHasSelectedInitialLanguage } = useLanguage();
   const [selected, setSelected] = useState<Language>(language);
@@ -23,6 +25,7 @@ export default function LanguageSelectionModal({
   const handleConfirm = () => {
     setLanguage(selected);
     setHasSelectedInitialLanguage(true);
+    if (onLanguageConfirmed) onLanguageConfirmed(selected);
     if (onClose) onClose();
   };
 

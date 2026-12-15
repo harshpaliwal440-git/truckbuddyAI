@@ -41,9 +41,18 @@ import {
   Globe,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useLanguage } from '@/lib/i18n';
+import { useLanguage, type Language } from '@/lib/i18n';
 import LanguageSelectionModal from '@/components/LanguageSelectionModal';
 import { ShipperPlanId } from '@/components/SubscriptionPassModal';
+import {
+  subscribeUnifiedAuth,
+  authFetch,
+  logOut,
+} from '@/src/lib/firebase.ts';
+import AuthOnboardingFlow, {
+  type UserSessionBundle,
+  type AppRole,
+} from '@/components/AuthOnboardingFlow';
 
 const SHIPPER_TITLES_HI: Record<ShipperScreen, string> = {
   OVERVIEW: 'शिपर होम',
@@ -129,10 +138,17 @@ const DRIVER_TITLES: Record<DriverScreen, string> = {
 
 export default function TruckBuddyMobilePlatform() {
   const router = useRouter();
-  const { t, language, hasSelectedInitialLanguage } = useLanguage();
+  const { language, setLanguage, hasSelectedInitialLanguage } = useLanguage();
   const [isLanguageModalOpen, setIsLanguageModalOpen] = useState(false);
   const [shipperPlan, setShipperPlan] = useState<ShipperPlanId | null>('STANDARD');
   const [shipperRidesRemaining, setShipperRidesRemaining] = useState<number>(5);
+
+  // Auth & PostgreSQL User Session State (Google, Mobile Number, or Gmail/Email)
+  const [isSignedIn, setIsSignedIn] = useState<boolean>(false);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [sessionData, setSessionData] = useState<UserSessionBundle | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [isEditingProfile, setIsEditingProfile] = useState<boolean>(false);
 
   // Active Role & Role-Specific Mobile Screens
   const [role, setRole] = useState<UserRole>('transporter');
@@ -145,6 +161,100 @@ export default function TruckBuddyMobilePlatform() {
     useState<TransporterScreen>('OVERVIEW');
   const [driverScreen, setDriverScreen] =
     useState<DriverScreen>('CURRENT_TRIP');
+
+  // Subscription & Ride Quota State
+  const [ridesUsed, setRidesUsed] = useState<number>(1);
+  const [isSubscribed, setIsSubscribed] = useState<boolean>(false);
+  const [isPassModalOpen, setIsPassModalOpen] = useState<boolean>(false);
+  const [pendingBooking, setPendingBooking] = useState<{
+    id: string;
+    routeLabel: string;
+    rateInr: number;
+    shipper: string;
+  } | null>(null);
+
+  const applySessionBundle = useCallback(
+    (bundle: UserSessionBundle) => {
+      setSessionData(bundle);
+      if (bundle.user.role) {
+        setRole(bundle.user.role);
+        if (bundle.user.role === 'shipper') setShipperScreen('OVERVIEW');
+        if (bundle.user.role === 'transporter') setTransporterScreen('OVERVIEW');
+        if (bundle.user.role === 'driver') setDriverScreen('CURRENT_TRIP');
+      }
+      if (bundle.shipperProfile?.membershipPlan) {
+        setShipperPlan(bundle.shipperProfile.membershipPlan);
+        setShipperRidesRemaining(bundle.shipperProfile.ridesRemaining);
+        setIsSubscribed(true);
+      }
+      if (
+        bundle.user.preferredLanguage === 'en' ||
+        bundle.user.preferredLanguage === 'hi'
+      ) {
+        setLanguage(bundle.user.preferredLanguage);
+      }
+    },
+    [setLanguage]
+  );
+
+  useEffect(() => {
+    const unsub = subscribeUnifiedAuth(
+      async ({ firebaseUser, hasCustomSession, customSession }) => {
+        setSessionError(null);
+
+        if (hasCustomSession) {
+          setIsSignedIn(true);
+          if (customSession) {
+            applySessionBundle(customSession as UserSessionBundle);
+            setAuthLoading(false);
+            return;
+          }
+          setAuthLoading(true);
+          try {
+            const res = await authFetch('/api/user/me');
+            const data = await res.json();
+            if (!res.ok) {
+              throw new Error(data.error || 'Unable to load your profile.');
+            }
+            applySessionBundle(data as UserSessionBundle);
+          } catch (err: unknown) {
+            setSessionError(
+              err instanceof Error ? err.message : 'Unable to sync account.'
+            );
+          } finally {
+            setAuthLoading(false);
+          }
+          return;
+        }
+
+        if (!firebaseUser) {
+          setIsSignedIn(false);
+          setSessionData(null);
+          setIsEditingProfile(false);
+          setAuthLoading(false);
+          return;
+        }
+
+        setIsSignedIn(true);
+        setAuthLoading(true);
+        try {
+          const res = await authFetch('/api/user/me');
+          const data = await res.json();
+          if (!res.ok) {
+            throw new Error(data.error || 'Unable to load your profile.');
+          }
+          applySessionBundle(data as UserSessionBundle);
+        } catch (err: unknown) {
+          setSessionError(
+            err instanceof Error ? err.message : 'Unable to sync account.'
+          );
+        } finally {
+          setAuthLoading(false);
+        }
+      }
+    );
+    return () => unsub();
+  }, [applySessionBundle]);
 
   // Core Logistics State (Preserved 100%)
   const [trucks, setTrucks] = useState<TruckTelemetry[]>(INITIAL_TRUCKS);
@@ -159,17 +269,6 @@ export default function TruckBuddyMobilePlatform() {
   // Bills & Razorpay State
   const [bills, setBills] = useState<RideBill[]>(INITIAL_BILLS);
   const [activeBillModal, setActiveBillModal] = useState<RideBill | null>(null);
-
-  // First 2 Rides Free + ₹500 Subscription State
-  const [ridesUsed, setRidesUsed] = useState<number>(1);
-  const [isSubscribed, setIsSubscribed] = useState<boolean>(false);
-  const [isPassModalOpen, setIsPassModalOpen] = useState<boolean>(false);
-  const [pendingBooking, setPendingBooking] = useState<{
-    id: string;
-    routeLabel: string;
-    rateInr: number;
-    shipper: string;
-  } | null>(null);
 
   // Live Simulation & Weather/Routes API State
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
@@ -241,7 +340,11 @@ export default function TruckBuddyMobilePlatform() {
   }, []);
 
   useEffect(() => {
-    syncLiveWeatherAndRoutes(selectedTruck);
+    const timer = setTimeout(() => {
+      void syncLiveWeatherAndRoutes(selectedTruck);
+    }, 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTruck.id, syncLiveWeatherAndRoutes]);
 
   // Generate or open Bill for a completed ride
@@ -554,15 +657,22 @@ export default function TruckBuddyMobilePlatform() {
 
   function handleActivateSubscription(planId: ShipperPlanId = 'STANDARD') {
     setShipperPlan(planId);
+    const nextRides =
+      planId === 'STANDARD' ? (pendingBooking ? 4 : 5) : 999;
     if (planId === 'STANDARD') {
-      setShipperRidesRemaining(5);
+      setShipperRidesRemaining(nextRides);
     }
     setIsSubscribed(true);
+
+    if (isSignedIn) {
+      void authFetch('/api/user/membership', {
+        method: 'POST',
+        body: JSON.stringify({ plan: planId, ridesRemaining: nextRides }),
+      }).catch((err) => console.error('Membership sync failed:', err));
+    }
+
     if (pendingBooking) {
       setBookedLoadIds((prev) => [...prev, pendingBooking.id]);
-      if (planId === 'STANDARD') {
-        setShipperRidesRemaining(4);
-      }
       setToastBanner({
         title: language === 'hi'
           ? `${planId} प्लान सक्रिय + लोड बुक हुआ`
@@ -595,7 +705,21 @@ export default function TruckBuddyMobilePlatform() {
     weightTons: number;
     offeredRateInr: number;
   }) {
-    if (ridesUsed >= 2 && !isSubscribed) {
+    if (role === 'shipper') {
+      if (!shipperPlan || (shipperPlan === 'STANDARD' && shipperRidesRemaining <= 0)) {
+        setPendingBooking({
+          id: `RET-CUSTOM-${Date.now()}`,
+          routeLabel: `${newLoad.originCity} → ${newLoad.destinationCity}`,
+          rateInr: newLoad.offeredRateInr,
+          shipper: newLoad.shipperCompany,
+        });
+        setIsPassModalOpen(true);
+        return;
+      }
+      if (shipperPlan === 'STANDARD') {
+        setShipperRidesRemaining((prev) => Math.max(0, prev - 1));
+      }
+    } else if (ridesUsed >= 2 && !isSubscribed) {
       setPendingBooking({
         id: `RET-CUSTOM-${Date.now()}`,
         routeLabel: `${newLoad.originCity} → ${newLoad.destinationCity}`,
@@ -643,10 +767,68 @@ export default function TruckBuddyMobilePlatform() {
   }
 
   function handleSwitchRole(targetRole: UserRole) {
+    // Role is locked to the user's selected workspace inside the authenticated cockpit
+    if (sessionData?.user?.role && sessionData.user.role !== targetRole) {
+      return;
+    }
     setRole(targetRole);
     if (targetRole === 'shipper') setShipperScreen('OVERVIEW');
     if (targetRole === 'transporter') setTransporterScreen('OVERVIEW');
     if (targetRole === 'driver') setDriverScreen('CURRENT_TRIP');
+  }
+
+  async function handleSelectRole(selected: AppRole) {
+    const res = await authFetch('/api/user/role', {
+      method: 'POST',
+      body: JSON.stringify({ role: selected, preferredLanguage: language }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to save selected role.');
+    }
+    applySessionBundle(data as UserSessionBundle);
+  }
+
+  async function handleResetRoleSelection() {
+    const res = await authFetch('/api/user/role', {
+      method: 'POST',
+      body: JSON.stringify({ role: null }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to switch role.');
+    }
+    setIsEditingProfile(false);
+    applySessionBundle(data as UserSessionBundle);
+  }
+
+  async function handleSubmitOnboarding(
+    selected: AppRole,
+    formData: Record<string, string | number>
+  ) {
+    const res = await authFetch('/api/user/onboarding', {
+      method: 'POST',
+      body: JSON.stringify({ role: selected, ...formData }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to save your registration details.');
+    }
+    setIsEditingProfile(false);
+    applySessionBundle(data as UserSessionBundle);
+  }
+
+  async function handleLanguageConfirmed(lang: Language) {
+    if (isSignedIn) {
+      try {
+        await authFetch('/api/user/language', {
+          method: 'PATCH',
+          body: JSON.stringify({ language: lang }),
+        });
+      } catch (err) {
+        console.error('Language sync failed:', err);
+      }
+    }
   }
 
   // Determine current screen title & whether Back button should show
@@ -719,7 +901,52 @@ export default function TruckBuddyMobilePlatform() {
     shipperRidesRemaining,
     onSelectShipperPlan: handleActivateSubscription,
     onOpenLanguageModal: () => setIsLanguageModalOpen(true),
+    dbUserEmail: sessionData?.user?.email || sessionData?.user?.phone || '',
+    dbDriverProfile: sessionData?.driverProfile ?? null,
+    dbTransporterProfile: sessionData?.transporterProfile ?? null,
+    dbShipperProfile: sessionData?.shipperProfile ?? null,
+    onEditProfile: () => setIsEditingProfile(true),
+    onChangeRole: () => {
+      void handleResetRoleSelection();
+    },
+    onSignOut: () => {
+      void logOut();
+    },
   };
+
+  const needsAuthOrOnboarding =
+    authLoading ||
+    !isSignedIn ||
+    !sessionData ||
+    !sessionData.user.role ||
+    !sessionData.user.onboardingCompleted ||
+    isEditingProfile;
+
+  if (needsAuthOrOnboarding) {
+    return (
+      <>
+        <AuthOnboardingFlow
+          key={`${sessionData?.user?.uid || 'anon'}-${sessionData?.user?.role || 'none'}-${isEditingProfile ? 'edit' : 'view'}`}
+          authLoading={authLoading}
+          isSignedIn={isSignedIn}
+          sessionData={sessionData}
+          editingProfile={isEditingProfile}
+          onCancelEditProfile={() => setIsEditingProfile(false)}
+          onSelectLanguageModal={() => setIsLanguageModalOpen(true)}
+          onSelectRole={handleSelectRole}
+          onResetRoleSelection={handleResetRoleSelection}
+          onSubmitOnboarding={handleSubmitOnboarding}
+          errorBanner={sessionError}
+        />
+        <LanguageSelectionModal
+          isOpen={isLanguageModalOpen || !hasSelectedInitialLanguage}
+          onClose={() => setIsLanguageModalOpen(false)}
+          isFirstTime={!hasSelectedInitialLanguage}
+          onLanguageConfirmed={handleLanguageConfirmed}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-200/70 flex justify-center">
@@ -759,7 +986,17 @@ export default function TruckBuddyMobilePlatform() {
               )}
               <div className="min-w-0">
                 <div className="text-[10px] font-mono uppercase tracking-wider text-teal-700 font-bold leading-none">
-                  TruckBuddy App
+                  {role === 'driver'
+                    ? language === 'hi'
+                      ? 'ड्राइवर कॉकपिट'
+                      : 'Driver Cockpit'
+                    : role === 'transporter'
+                    ? language === 'hi'
+                      ? 'ट्रांसपोर्टर कॉकपिट'
+                      : 'Transporter Cockpit'
+                    : language === 'hi'
+                    ? 'शिपर कॉकपिट'
+                    : 'Shipper Cockpit'}
                 </div>
                 <h1 className="text-sm font-bold text-slate-900 truncate mt-0.5">
                   {currentScreenTitle}
@@ -803,38 +1040,6 @@ export default function TruckBuddyMobilePlatform() {
                 />
               </button>
             </div>
-          </div>
-
-          {/* 3-Role Switcher Segmented Bar (Opens Dedicated Role App) */}
-          <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/70">
-            {(
-              [
-                { id: 'shipper', label: language === 'hi' ? 'शिपर' : 'Shipper', icon: Package },
-                { id: 'transporter', label: language === 'hi' ? 'ट्रांसपोर्टर' : 'Transporter', icon: Truck },
-                { id: 'driver', label: language === 'hi' ? 'ड्राइवर' : 'Driver', icon: Compass },
-              ] as const
-            ).map((r) => {
-              const Icon = r.icon;
-              const active = role === r.id;
-              return (
-                <button
-                  key={r.id}
-                  onClick={() => handleSwitchRole(r.id)}
-                  className={`min-h-[36px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                    active
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Icon
-                    className={`w-3.5 h-3.5 ${
-                      active ? 'text-teal-700' : 'text-slate-400'
-                    }`}
-                  />
-                  <span>{r.label}</span>
-                </button>
-              );
-            })}
           </div>
         </header>
 
@@ -984,6 +1189,7 @@ export default function TruckBuddyMobilePlatform() {
           isOpen={isLanguageModalOpen || !hasSelectedInitialLanguage}
           onClose={() => setIsLanguageModalOpen(false)}
           isFirstTime={!hasSelectedInitialLanguage}
+          onLanguageConfirmed={handleLanguageConfirmed}
         />
 
         {/* Post-Ride GST Bill & Razorpay Checkout Modal */}

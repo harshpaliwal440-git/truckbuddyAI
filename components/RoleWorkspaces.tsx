@@ -38,8 +38,16 @@ import {
   ArrowRight,
   Phone,
   Globe,
+  LogOut,
+  Edit3,
+  RefreshCw,
 } from 'lucide-react';
 import { useLanguage } from '@/lib/i18n';
+import type {
+  DbDriverProfile,
+  DbTransporterProfile,
+  DbShipperProfile,
+} from '@/components/AuthOnboardingFlow';
 
 export type ShipperScreen =
   | 'OVERVIEW'
@@ -124,6 +132,13 @@ interface SharedMobileProps {
   shipperRidesRemaining?: number;
   onSelectShipperPlan?: (plan: 'STANDARD' | 'PREMIUM' | 'GOLD') => void;
   onOpenLanguageModal?: () => void;
+  dbUserEmail?: string;
+  dbDriverProfile?: DbDriverProfile | null;
+  dbTransporterProfile?: DbTransporterProfile | null;
+  dbShipperProfile?: DbShipperProfile | null;
+  onEditProfile?: () => void;
+  onChangeRole?: () => void;
+  onSignOut?: () => void;
 }
 
 /* ============================================================================
@@ -163,6 +178,11 @@ export function ShipperMobileApp({
     shipperRidesRemaining,
     onSelectShipperPlan,
     onOpenLanguageModal,
+    dbUserEmail,
+    dbShipperProfile,
+    onEditProfile,
+    onChangeRole,
+    onSignOut,
   } = props;
 
   const [originCity, setOriginCity] = useState('Mumbai');
@@ -858,6 +878,9 @@ export function ShipperMobileApp({
   }
 
   if (screen === 'PROFILE') {
+    const displayCompany = dbShipperProfile?.companyName || selectedTruck.shipperName;
+    const displayName = dbShipperProfile?.fullName || selectedTruck.shipperName;
+    const displayGstin = dbShipperProfile?.gstin || '27AABCC4491E1Z2';
     return (
       <div className="space-y-4">
         <div className="bg-white rounded-2xl border border-slate-200/90 p-5 space-y-4">
@@ -865,20 +888,47 @@ export function ShipperMobileApp({
             <div className="w-12 h-12 rounded-2xl bg-teal-700 text-white flex items-center justify-center font-bold text-base">
               SH
             </div>
-            <div>
-              <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 text-[10px] font-mono font-semibold">
-                VERIFIED SHIPPER
-              </span>
-              <h3 className="text-base font-bold text-slate-900 mt-0.5">
-                {selectedTruck.shipperName}
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-teal-700">
+                {language === 'hi' ? 'सत्यापित शिपर' : 'Verified Shipper'}
+              </div>
+              <h3 className="text-base font-bold text-slate-900 truncate mt-0.5">
+                {displayCompany}
               </h3>
-              <p className="text-xs text-slate-500 font-mono">
-                GSTIN: 27AABCC4491E1Z2
+              <p className="text-xs text-slate-500 truncate">
+                {displayName}
+                {dbUserEmail ? ` · ${dbUserEmail}` : ''}
               </p>
+              {displayGstin && (
+                <p className="text-[11px] text-slate-400 font-mono mt-0.5">
+                  GSTIN: {displayGstin}
+                </p>
+              )}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 pt-2">
+          {dbShipperProfile && (
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <div className="text-[10px] font-mono text-slate-400">
+                  {language === 'hi' ? 'फ़ोन नंबर' : 'PHONE'}
+                </div>
+                <div className="text-xs font-bold text-slate-900 mt-0.5 truncate">
+                  {dbShipperProfile.phone}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <div className="text-[10px] font-mono text-slate-400">
+                  {language === 'hi' ? 'माल / शहर' : 'CARGO · HUB'}
+                </div>
+                <div className="text-xs font-bold text-slate-900 mt-0.5 truncate">
+                  {dbShipperProfile.cargoCategory} · {dbShipperProfile.dispatchCity}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-2.5 pt-1">
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
               <div className="text-[10px] font-mono text-slate-400">
                 {language === 'hi' ? 'सक्रिय मेंबरशिप' : 'MEMBERSHIP PLAN'}
@@ -928,9 +978,46 @@ export function ShipperMobileApp({
               onClick={onOpenLanguageModal}
               className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 transition-colors cursor-pointer"
             >
-              {language === 'hi' ? '🇮🇳 भाषा बदलें' : '🇬🇧 Change'}
+              {language === 'hi' ? 'भाषा बदलें' : 'Change'}
             </button>
           </div>
+
+          {(onEditProfile || onChangeRole || onSignOut) && (
+            <div className="pt-3 border-t border-slate-100 grid grid-cols-1 gap-2">
+              {onEditProfile && (
+                <button
+                  type="button"
+                  onClick={onEditProfile}
+                  className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-teal-700" />
+                  <span>{language === 'hi' ? 'प्रोफाइल विवरण संपादित करें' : 'Edit Profile Details'}</span>
+                </button>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                {onChangeRole && (
+                  <button
+                    type="button"
+                    onClick={onChangeRole}
+                    className="min-h-[42px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-teal-700" />
+                    <span>{language === 'hi' ? 'भूमिका बदलें' : 'Switch Role'}</span>
+                  </button>
+                )}
+                {onSignOut && (
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    className="min-h-[42px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>{language === 'hi' ? 'साइन आउट' : 'Sign Out'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -1102,6 +1189,11 @@ export function TransporterMobileApp({
     encodedPolylines,
     onSwitchRole,
     onOpenLanguageModal,
+    dbUserEmail,
+    dbTransporterProfile,
+    onEditProfile,
+    onChangeRole,
+    onSignOut,
   } = props;
 
   const activeRoute =
@@ -1365,24 +1457,49 @@ export function TransporterMobileApp({
   }
 
   if (screen === 'PROFILE') {
+    const companyName = dbTransporterProfile?.companyName || selectedTruck.transporterName;
+    const ownerName = dbTransporterProfile?.ownerName || '';
+    const gstin = dbTransporterProfile?.gstin || currentBill.transporterGstin;
     return (
       <div className="bg-white rounded-2xl border border-slate-200/90 p-5 space-y-4">
         <div className="flex items-center gap-3.5">
           <div className="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center font-bold text-base">
             TR
           </div>
-          <div>
-            <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 text-[10px] font-mono font-semibold">
-              VERIFIED TRANSPORTER
-            </span>
-            <h3 className="text-base font-bold text-slate-900 mt-0.5">
-              {selectedTruck.transporterName}
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-teal-700">
+              {language === 'hi' ? 'सत्यापित ट्रांसपोर्टर' : 'Verified Transporter'}
+            </div>
+            <h3 className="text-base font-bold text-slate-900 truncate mt-0.5">
+              {companyName}
             </h3>
-            <p className="text-xs text-slate-500 font-mono">
-              GSTIN: {currentBill.transporterGstin}
+            <p className="text-xs text-slate-500 truncate">
+              {ownerName ? `${ownerName} · ` : ''}
+              {dbUserEmail || `GSTIN: ${gstin}`}
             </p>
           </div>
         </div>
+
+        {dbTransporterProfile && (
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[10px] font-mono text-slate-400">
+                {language === 'hi' ? 'फ्लीट और परमिट' : 'FLEET · PERMIT'}
+              </div>
+              <div className="text-xs font-bold text-slate-900 mt-0.5 truncate">
+                {dbTransporterProfile.fleetSize} Trucks · {dbTransporterProfile.permitNumber}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[10px] font-mono text-slate-400">
+                {language === 'hi' ? 'कॉरिडोर · शहर' : 'CORRIDOR · HUB'}
+              </div>
+              <div className="text-xs font-bold text-slate-900 mt-0.5 truncate">
+                {dbTransporterProfile.operatingCorridor} ({dbTransporterProfile.baseCity})
+              </div>
+            </div>
+          </div>
+        )}
 
         <button
           onClick={onOpenSubscriptionModal}
@@ -1411,9 +1528,46 @@ export function TransporterMobileApp({
             onClick={onOpenLanguageModal}
             className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 transition-colors cursor-pointer"
           >
-            {language === 'hi' ? '🇮🇳 भाषा बदलें' : '🇬🇧 Change'}
+            {language === 'hi' ? 'भाषा बदलें' : 'Change'}
           </button>
         </div>
+
+        {(onEditProfile || onChangeRole || onSignOut) && (
+          <div className="pt-3 border-t border-slate-100 grid grid-cols-1 gap-2">
+            {onEditProfile && (
+              <button
+                type="button"
+                onClick={onEditProfile}
+                className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5 text-teal-700" />
+                <span>{language === 'hi' ? 'प्रोफाइल विवरण संपादित करें' : 'Edit Profile Details'}</span>
+              </button>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              {onChangeRole && (
+                <button
+                  type="button"
+                  onClick={onChangeRole}
+                  className="min-h-[42px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-teal-700" />
+                  <span>{language === 'hi' ? 'भूमिका बदलें' : 'Switch Role'}</span>
+                </button>
+              )}
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="min-h-[42px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{language === 'hi' ? 'साइन आउट' : 'Sign Out'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -1566,6 +1720,11 @@ export function DriverMobileApp({
     encodedPolylines,
     onSwitchRole,
     onOpenLanguageModal,
+    dbUserEmail,
+    dbDriverProfile,
+    onEditProfile,
+    onChangeRole,
+    onSignOut,
   } = props;
 
   const activeRoute =
@@ -1825,24 +1984,54 @@ export function DriverMobileApp({
   }
 
   if (screen === 'PROFILE') {
+    const driverName = dbDriverProfile?.fullName || `Captain ${selectedTruck.driverName}`;
+    const vehicleNumber = dbDriverProfile?.vehicleNumber || selectedTruck.vehicleNumber;
     return (
       <div className="bg-white rounded-2xl border border-slate-200/90 p-5 space-y-4">
         <div className="flex items-center gap-3.5">
           <div className="w-12 h-12 rounded-2xl bg-teal-700 text-white flex items-center justify-center font-bold text-base">
             CP
           </div>
-          <div>
-            <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-mono font-bold">
-              ★ {selectedTruck.driverRating.toFixed(2)} CUSTOMER RATED
-            </span>
-            <h3 className="text-base font-bold text-slate-900 mt-1">
-              Captain {selectedTruck.driverName}
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-amber-800">
+              ★ {selectedTruck.driverRating.toFixed(2)} {language === 'hi' ? 'ग्राहक रेटिंग' : 'Customer Rated'}
+            </div>
+            <h3 className="text-base font-bold text-slate-900 truncate mt-0.5">
+              {driverName}
             </h3>
-            <p className="text-xs text-slate-500">
-              {selectedTruck.transporterName} · {selectedTruck.vehicleNumber}
+            <p className="text-xs text-slate-500 truncate">
+              {vehicleNumber}
+              {dbUserEmail ? ` · ${dbUserEmail}` : ` · ${selectedTruck.transporterName}`}
             </p>
           </div>
         </div>
+
+        {dbDriverProfile && (
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[10px] font-mono text-slate-400">
+                {language === 'hi' ? 'लाइसेंस नंबर' : 'LICENSE NO.'}
+              </div>
+              <div className="text-xs font-bold font-mono text-slate-900 mt-0.5 truncate">
+                {dbDriverProfile.licenseNumber}
+              </div>
+              <div className="text-[11px] text-slate-500 truncate">
+                {dbDriverProfile.licenseType}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[10px] font-mono text-slate-400">
+                {language === 'hi' ? 'अनुभव · शहर' : 'EXP · HUB'}
+              </div>
+              <div className="text-xs font-bold text-slate-900 mt-0.5 truncate">
+                {dbDriverProfile.experienceYears} yrs · {dbDriverProfile.homeCity}
+              </div>
+              <div className="text-[11px] text-slate-500 truncate">
+                {dbDriverProfile.phone}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Language Selection Setting */}
         <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
@@ -1862,9 +2051,46 @@ export function DriverMobileApp({
             onClick={onOpenLanguageModal}
             className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 transition-colors cursor-pointer"
           >
-            {language === 'hi' ? '🇮🇳 भाषा बदलें' : '🇬🇧 Change'}
+            {language === 'hi' ? 'भाषा बदलें' : 'Change'}
           </button>
         </div>
+
+        {(onEditProfile || onChangeRole || onSignOut) && (
+          <div className="pt-3 border-t border-slate-100 grid grid-cols-1 gap-2">
+            {onEditProfile && (
+              <button
+                type="button"
+                onClick={onEditProfile}
+                className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5 text-teal-700" />
+                <span>{language === 'hi' ? 'प्रोफाइल विवरण संपादित करें' : 'Edit Profile Details'}</span>
+              </button>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              {onChangeRole && (
+                <button
+                  type="button"
+                  onClick={onChangeRole}
+                  className="min-h-[42px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-teal-700" />
+                  <span>{language === 'hi' ? 'भूमिका बदलें' : 'Switch Role'}</span>
+                </button>
+              )}
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="min-h-[42px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{language === 'hi' ? 'साइन आउट' : 'Sign Out'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
