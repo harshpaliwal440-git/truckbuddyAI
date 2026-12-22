@@ -3,6 +3,7 @@ import { verifyBearerRequest } from '@/src/lib/auth-server.ts';
 import {
   setUserRole,
   isSupabaseConfigError,
+  isRoleLockedError,
   type AppRole,
 } from '@/src/db/users.ts';
 
@@ -30,9 +31,16 @@ export async function POST(req: Request) {
     preferredLanguage?: unknown;
   };
 
-  if (role !== null && (typeof role !== 'string' || !VALID_ROLES.has(role as AppRole))) {
+  if (role === null) {
     return NextResponse.json(
-      { error: 'Role must be driver, transporter, shipper, or null.' },
+      { error: 'Role switching is disabled. Your account role is permanently locked.' },
+      { status: 403 }
+    );
+  }
+
+  if (typeof role !== 'string' || !VALID_ROLES.has(role as AppRole)) {
+    return NextResponse.json(
+      { error: 'Role must be driver, transporter, or shipper.' },
       { status: 400 }
     );
   }
@@ -43,13 +51,12 @@ export async function POST(req: Request) {
       : undefined;
 
   try {
-    const updated = await setUserRole(
-      decoded.uid,
-      role === null ? null : (role as AppRole),
-      lang
-    );
+    const updated = await setUserRole(decoded.uid, role as AppRole, lang);
     return NextResponse.json(updated);
   } catch (error: unknown) {
+    if (isRoleLockedError(error)) {
+      return NextResponse.json({ error: error.message }, { status: 403 });
+    }
     if (isSupabaseConfigError(error)) {
       return NextResponse.json({ error: error.message }, { status: 503 });
     }

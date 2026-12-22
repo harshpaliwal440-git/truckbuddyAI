@@ -4,6 +4,8 @@ import {
   getUserWithProfile,
   registerLocalUser,
   isSupabaseConfigError,
+  normalizePhoneNumber,
+  normalizeEmailAddress,
 } from '@/src/db/users.ts';
 
 export async function POST(req: Request) {
@@ -37,9 +39,23 @@ export async function POST(req: Request) {
       {
         error:
           method === 'phone'
-            ? 'Please enter your mobile number.'
+            ? 'Please enter your 10-digit mobile number.'
             : 'Please enter your Gmail or email address.',
       },
+      { status: 400 }
+    );
+  }
+
+  if (method === 'phone' && !normalizePhoneNumber(identifier)) {
+    return NextResponse.json(
+      { error: 'Mobile number must be exactly 10 digits (starting with 6-9, numbers only).' },
+      { status: 400 }
+    );
+  }
+
+  if (method === 'email' && !normalizeEmailAddress(identifier)) {
+    return NextResponse.json(
+      { error: 'Please enter a valid Gmail or email address.' },
       { status: 400 }
     );
   }

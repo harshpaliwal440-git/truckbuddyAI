@@ -40,8 +40,13 @@ import {
   Globe,
   LogOut,
   Edit3,
-  RefreshCw,
 } from 'lucide-react';
+import {
+  sanitizeLettersOnly,
+  sanitizeBoundedIntString,
+  allowDigitsKeyDown,
+  sanitizeCompanyText,
+} from '@/lib/validators.ts';
 import { useLanguage } from '@/lib/i18n';
 import type {
   DbDriverProfile,
@@ -89,7 +94,7 @@ export type DriverScreen =
 
 interface SharedMobileProps {
   trucks: TruckTelemetry[];
-  selectedTruck: TruckTelemetry;
+  selectedTruck: TruckTelemetry | null;
   onSelectTruck: (truckId: string) => void;
   drivers: DriverOption[];
   onSelectDriver: (drv: DriverOption) => void;
@@ -112,8 +117,18 @@ interface SharedMobileProps {
     weightTons: number;
     offeredRateInr: number;
   }) => void;
+  onCreateReturnLoad?: (newLoad: {
+    originCity: string;
+    originHub: string;
+    destinationCity: string;
+    destinationHub: string;
+    shipperCompany: string;
+    material: string;
+    weightTons: number;
+    offeredRateInr: number;
+  }) => void;
   bills: RideBill[];
-  currentBill: RideBill;
+  currentBill: RideBill | null;
   onOpenBillModal: (bill?: RideBill) => void;
   ridesUsed: number;
   isSubscribed: boolean;
@@ -127,7 +142,7 @@ interface SharedMobileProps {
     newProgress?: number
   ) => void;
   encodedPolylines: Record<string, string>;
-  onSwitchRole: (targetRole: UserRole) => void;
+  onSwitchRole?: (targetRole: UserRole) => void;
   shipperPlan?: 'STANDARD' | 'PREMIUM' | 'GOLD' | null;
   shipperRidesRemaining?: number;
   onSelectShipperPlan?: (plan: 'STANDARD' | 'PREMIUM' | 'GOLD') => void;
@@ -137,7 +152,6 @@ interface SharedMobileProps {
   dbTransporterProfile?: DbTransporterProfile | null;
   dbShipperProfile?: DbShipperProfile | null;
   onEditProfile?: () => void;
-  onChangeRole?: () => void;
   onSignOut?: () => void;
 }
 
@@ -173,7 +187,6 @@ export function ShipperMobileApp({
     isSimulating,
     onToggleSimulation,
     encodedPolylines,
-    onSwitchRole,
     shipperPlan,
     shipperRidesRemaining,
     onSelectShipperPlan,
@@ -181,22 +194,28 @@ export function ShipperMobileApp({
     dbUserEmail,
     dbShipperProfile,
     onEditProfile,
-    onChangeRole,
     onSignOut,
   } = props;
 
-  const [originCity, setOriginCity] = useState('Mumbai');
-  const [originHub, setOriginHub] = useState('Bhiwandi Logistics Park Gate 4');
-  const [destinationCity, setDestinationCity] = useState('Indore');
-  const [destinationHub, setDestinationHub] = useState('Pithampur Sector 2');
-  const [material, setMaterial] = useState('Palletized Auto Assemblies');
-  const [weightTons, setWeightTons] = useState(16);
-  const [offeredRateInr, setOfferedRateInr] = useState(47500);
+  const [originCity, setOriginCity] = useState('');
+  const [originHub, setOriginHub] = useState('');
+  const [destinationCity, setDestinationCity] = useState('');
+  const [destinationHub, setDestinationHub] = useState('');
+  const [material, setMaterial] = useState('');
+  const [weightTons, setWeightTons] = useState('');
+  const [offeredRateInr, setOfferedRateInr] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const activeRoute =
-    selectedTruck.routes.find((r) => r.id === selectedTruck.activeRouteId) ||
-    selectedTruck.routes[0];
+  const activeRoute = selectedTruck
+    ? selectedTruck.routes.find((r) => r.id === selectedTruck.activeRouteId) ||
+      selectedTruck.routes[0]
+    : null;
   const freeLeft = Math.max(0, 2 - ridesUsed);
+  const shipperLabel =
+    dbShipperProfile?.companyName ||
+    dbShipperProfile?.fullName ||
+    selectedTruck?.shipperName ||
+    'Shipper Account';
 
   if (screen === 'CREATE_SHIPMENT') {
     return (
@@ -207,23 +226,57 @@ export function ShipperMobileApp({
               NEW SHIPMENT
             </span>
             <span className="text-xs font-mono text-teal-700 font-semibold">
-              {isSubscribed ? 'Pro Pass Active' : `${freeLeft}/2 Free Left`}
+              {shipperPlan
+                ? shipperPlan === 'STANDARD'
+                  ? `${shipperRidesRemaining ?? 5} Rides Left`
+                  : `${shipperPlan} Active`
+                : isSubscribed
+                ? 'Pass Active'
+                : `${freeLeft}/2 Free Left`}
             </span>
           </div>
+
+          {formError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">
+              {formError}
+            </div>
+          )}
 
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              setFormError(null);
+              const w = Number(weightTons);
+              const r = Number(offeredRateInr);
+              if (!originCity.trim() || !destinationCity.trim()) {
+                setFormError('Please enter both Pickup City and Drop City.');
+                return;
+              }
+              if (!weightTons || !Number.isFinite(w) || w < 1 || w > 100) {
+                setFormError('Weight must be a whole number between 1 and 100 Tons.');
+                return;
+              }
+              if (!offeredRateInr || !Number.isFinite(r) || r < 500 || r > 5000000) {
+                setFormError('Offer rate must be a valid amount between ₹500 and ₹50,00,000.');
+                return;
+              }
               onPostNewReturnLoad({
-                originCity,
-                originHub,
-                destinationCity,
-                destinationHub,
-                shipperCompany: selectedTruck.shipperName,
-                material,
-                weightTons,
-                offeredRateInr,
+                originCity: originCity.trim(),
+                originHub: originHub.trim() || `${originCity.trim()} Dispatch Hub`,
+                destinationCity: destinationCity.trim(),
+                destinationHub: destinationHub.trim() || `${destinationCity.trim()} Delivery Hub`,
+                shipperCompany: shipperLabel,
+                material: material.trim(),
+                weightTons: w,
+                offeredRateInr: r,
               });
+              setOriginCity('');
+              setOriginHub('');
+              setDestinationCity('');
+              setDestinationHub('');
+              setMaterial('');
+              setWeightTons('');
+              setOfferedRateInr('');
               onNavigate('ACTIVE_SHIPMENTS');
             }}
             className="space-y-3.5"
@@ -231,24 +284,32 @@ export function ShipperMobileApp({
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                  Pickup City
+                  Pickup City *
                 </label>
                 <input
                   type="text"
+                  maxLength={60}
                   value={originCity}
-                  onChange={(e) => setOriginCity(e.target.value)}
+                  onChange={(e) =>
+                    setOriginCity(sanitizeLettersOnly(e.target.value, 60))
+                  }
+                  placeholder="e.g. Indore"
                   required
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-900 bg-slate-50"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                  Drop City
+                  Drop City *
                 </label>
                 <input
                   type="text"
+                  maxLength={60}
                   value={destinationCity}
-                  onChange={(e) => setDestinationCity(e.target.value)}
+                  onChange={(e) =>
+                    setDestinationCity(sanitizeLettersOnly(e.target.value, 60))
+                  }
+                  placeholder="e.g. Mumbai"
                   required
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-900 bg-slate-50"
                 />
@@ -258,24 +319,32 @@ export function ShipperMobileApp({
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                  Pickup Hub
+                  Pickup Hub *
                 </label>
                 <input
                   type="text"
+                  maxLength={100}
                   value={originHub}
-                  onChange={(e) => setOriginHub(e.target.value)}
+                  onChange={(e) =>
+                    setOriginHub(sanitizeCompanyText(e.target.value, 100))
+                  }
+                  placeholder="e.g. Pithampur Gate 2"
                   required
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-800 bg-slate-50"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                  Delivery Hub
+                  Delivery Hub *
                 </label>
                 <input
                   type="text"
+                  maxLength={100}
                   value={destinationHub}
-                  onChange={(e) => setDestinationHub(e.target.value)}
+                  onChange={(e) =>
+                    setDestinationHub(sanitizeCompanyText(e.target.value, 100))
+                  }
+                  placeholder="e.g. Bhiwandi Park"
                   required
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-800 bg-slate-50"
                 />
@@ -284,12 +353,16 @@ export function ShipperMobileApp({
 
             <div>
               <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                Cargo Material
+                Cargo Material *
               </label>
               <input
                 type="text"
+                maxLength={120}
                 value={material}
-                onChange={(e) => setMaterial(e.target.value)}
+                onChange={(e) =>
+                  setMaterial(sanitizeCompanyText(e.target.value, 120))
+                }
+                placeholder="e.g. Industrial Machinery Parts"
                 required
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-800 bg-slate-50"
               />
@@ -298,24 +371,38 @@ export function ShipperMobileApp({
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                  Weight (Tons)
+                  Weight (1-100 Tons) *
                 </label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={3}
                   value={weightTons}
-                  onChange={(e) => setWeightTons(Number(e.target.value))}
+                  onKeyDown={allowDigitsKeyDown}
+                  onChange={(e) =>
+                    setWeightTons(sanitizeBoundedIntString(e.target.value, 3, 100))
+                  }
+                  placeholder="e.g. 16"
                   required
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono font-bold text-slate-900 bg-slate-50"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                  Offer Rate (₹)
+                  Offer Rate (₹) *
                 </label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={7}
                   value={offeredRateInr}
-                  onChange={(e) => setOfferedRateInr(Number(e.target.value))}
+                  onKeyDown={allowDigitsKeyDown}
+                  onChange={(e) =>
+                    setOfferedRateInr(
+                      sanitizeBoundedIntString(e.target.value, 7, 5000000)
+                    )
+                  }
+                  placeholder="e.g. 45000"
                   required
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono font-bold text-slate-900 bg-slate-50"
                 />
@@ -327,7 +414,7 @@ export function ShipperMobileApp({
               className="w-full min-h-[48px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-transform"
             >
               <PackagePlus className="w-4 h-4" />
-              <span>Create Shipment & Alert Returning Trucks</span>
+              <span>Create Shipment</span>
             </button>
           </form>
         </div>
@@ -336,10 +423,34 @@ export function ShipperMobileApp({
   }
 
   if (screen === 'ACTIVE_SHIPMENTS') {
+    if (trucks.length === 0) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center space-y-3">
+          <div className="w-11 h-11 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center mx-auto">
+            <Package className="w-5 h-5" />
+          </div>
+          <div className="text-sm font-bold text-slate-900">
+            No shipments created yet
+          </div>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            Only shipments you create will appear here. Pre-generated sample shipments are disabled.
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigate('CREATE_SHIPMENT')}
+            className="min-h-[44px] px-5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+          >
+            <PackagePlus className="w-4 h-4" />
+            <span>Create Your First Shipment</span>
+          </button>
+        </div>
+      );
+    }
+
     return (
       <div className="space-y-3">
         {trucks.map((t) => {
-          const isSelected = t.id === selectedTruck.id;
+          const isSelected = selectedTruck?.id === t.id;
           return (
             <div
               key={t.id}
@@ -362,8 +473,8 @@ export function ShipperMobileApp({
                   }`}
                 >
                   {t.status === 'STAYING_AT_HALT'
-                    ? 'HALTED AT PLAZA'
-                    : `${t.speedKmh} KM/H`}
+                    ? 'HALTED'
+                    : `₹${t.freightAmountInr.toLocaleString('en-IN')}`}
                 </span>
               </div>
 
@@ -372,31 +483,19 @@ export function ShipperMobileApp({
                   {t.originCity} → {t.destinationCity}
                 </div>
                 <div className="text-xs text-slate-500 mt-0.5">
-                  {t.cargoMaterial} ({t.cargoWeightTons}T)
+                  {t.cargoMaterial} ({t.cargoWeightTons}T) · {t.originHub} → {t.destinationHub}
                 </div>
               </div>
 
-              {/* Tappable Transporter & Driver Row */}
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between text-xs">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSwitchRole('transporter');
-                  }}
-                  className="text-left flex items-center gap-1.5 text-teal-800 font-semibold cursor-pointer hover:underline"
-                >
+              {/* Read-only Transporter & Driver Info (no role switch) */}
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between text-xs gap-2">
+                <span className="flex items-center gap-1.5 text-teal-800 font-semibold truncate">
                   <Building2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t.transporterName}</span>
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSwitchRole('driver');
-                  }}
-                  className="font-mono text-[11px] text-slate-700 font-semibold cursor-pointer hover:underline"
-                >
-                  {t.driverName} ({t.driverRating}★)
-                </button>
+                  <span className="truncate">{t.transporterName}</span>
+                </span>
+                <span className="font-mono text-[11px] text-slate-600 font-semibold shrink-0">
+                  {t.driverName}
+                </span>
               </div>
 
               <div className="grid grid-cols-2 gap-2 pt-1">
@@ -431,6 +530,25 @@ export function ShipperMobileApp({
   }
 
   if (screen === 'BOOKING_STATUS') {
+    if (!selectedTruck || !activeRoute) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center space-y-3">
+          <div className="text-sm font-bold text-slate-900">
+            No active shipment to track
+          </div>
+          <p className="text-xs text-slate-500">
+            Create a shipment first to view its booking timeline.
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigate('CREATE_SHIPMENT')}
+            className="min-h-[42px] px-4 rounded-xl bg-teal-700 text-white text-xs font-semibold cursor-pointer"
+          >
+            Create Shipment
+          </button>
+        </div>
+      );
+    }
     const steps = [
       {
         title: `Dispatched from ${selectedTruck.originCity}`,
@@ -509,6 +627,25 @@ export function ShipperMobileApp({
   }
 
   if (screen === 'LIVE_TRACKING') {
+    if (!selectedTruck || !activeRoute) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center space-y-3">
+          <div className="text-sm font-bold text-slate-900">
+            No shipment selected for live tracking
+          </div>
+          <p className="text-xs text-slate-500">
+            Create a shipment to track its route and weather checkpoints.
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigate('CREATE_SHIPMENT')}
+            className="min-h-[42px] px-4 rounded-xl bg-teal-700 text-white text-xs font-semibold cursor-pointer"
+          >
+            Create Shipment
+          </button>
+        </div>
+      );
+    }
     return (
       <div className="space-y-3.5">
         {/* Compact Staying & Going Status Strip */}
@@ -549,7 +686,7 @@ export function ShipperMobileApp({
           isSimulating={isSimulating}
           onToggleSimulation={onToggleSimulation}
           onOpenReturnLoadModal={() => onNavigate('AVAILABLE_TRANSPORTERS')}
-          onOpenBillModal={() => onOpenBillModal(currentBill)}
+          onOpenBillModal={() => currentBill && onOpenBillModal(currentBill)}
           encodedPolylines={encodedPolylines}
         />
 
@@ -590,6 +727,16 @@ export function ShipperMobileApp({
   }
 
   if (screen === 'SHIPMENT_HISTORY') {
+    if (bills.length === 0) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center space-y-1.5">
+          <div className="text-sm font-bold text-slate-900">No shipment bills yet</div>
+          <p className="text-xs text-slate-500">
+            Bills will appear here only after your created shipments are completed.
+          </p>
+        </div>
+      );
+    }
     return (
       <div className="space-y-3">
         {bills.map((b) => (
@@ -640,59 +787,56 @@ export function ShipperMobileApp({
       <div className="space-y-4">
         <div className="space-y-2.5">
           <div className="text-xs font-bold text-slate-500 px-1">
-            Verified Fleet Transporters (Tap to Open Profile)
+            Your Shipment Transporters
           </div>
-          {trucks.map((t) => (
-            <div
-              key={t.id}
-              className="bg-white rounded-2xl border border-slate-200/90 p-4 space-y-2.5 shadow-2xs"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-teal-800">
-                    <Building2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t.transporterName}</span>
+          {trucks.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-5 text-center text-xs text-slate-500">
+              No active shipments yet. Create a shipment to connect with transporters.
+            </div>
+          ) : (
+            trucks.map((t) => (
+              <div
+                key={t.id}
+                className="bg-white rounded-2xl border border-slate-200/90 p-4 space-y-2.5 shadow-2xs"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-teal-800">
+                      <Building2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.transporterName}</span>
+                    </div>
+                    <div className="text-xs text-slate-500 mt-0.5">
+                      {t.originCity} → {t.destinationCity} · {t.cargoMaterial}
+                    </div>
                   </div>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    {t.truckType} · {t.vehicleNumber} ({t.capacityTons}T)
-                  </div>
+                  <span className="font-mono text-xs font-bold text-slate-900">
+                    ₹{t.freightAmountInr.toLocaleString('en-IN')}
+                  </span>
                 </div>
-                <span className="font-mono text-xs font-bold text-slate-900">
-                  ₹{t.freightAmountInr.toLocaleString('en-IN')}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   onClick={() => {
                     onSelectTruck(t.id);
                     onNavigate('LIVE_TRACKING');
                   }}
-                  className="min-h-[42px] rounded-xl bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer"
+                  className="w-full min-h-[42px] rounded-xl bg-slate-900 text-white text-xs font-semibold cursor-pointer"
                 >
-                  Select Fleet
-                </button>
-                <button
-                  onClick={() => {
-                    onSelectTruck(t.id);
-                    onSwitchRole('transporter');
-                  }}
-                  className="min-h-[42px] rounded-xl bg-slate-900 text-white text-xs font-semibold cursor-pointer"
-                >
-                  Transporter App →
+                  Track Shipment
                 </button>
               </div>
-            </div>
-          ))}
+            ))
+          )}
         </div>
 
-        <RAGAndDriverAdvisor
-          truck={selectedTruck}
-          drivers={drivers}
-          selectedDriverId={selectedTruck.driverId}
-          onSelectDriver={onSelectDriver}
-          onRateDriver={onRateDriver}
-          mode="BOTH"
-        />
+        {selectedTruck && (
+          <RAGAndDriverAdvisor
+            truck={selectedTruck}
+            drivers={drivers}
+            selectedDriverId={selectedTruck.driverId}
+            onSelectDriver={onSelectDriver}
+            onRateDriver={onRateDriver}
+            mode="BOTH"
+          />
+        )}
       </div>
     );
   }
@@ -842,23 +986,31 @@ export function ShipperMobileApp({
   }
 
   if (screen === 'NOTIFICATIONS') {
-    const alerts = [
-      {
-        tag: 'WEATHER SAFE',
-        title: `${selectedTruck.vehicleNumber} routed via NH-48 Flood-Free Corridor`,
-        sub: `Avoided Kasara Ghat heavy rain (36mm/hr). ETA: ${selectedTruck.etaText}`,
-      },
-      {
-        tag: 'DRIVER RATING',
-        title: `Captain ${selectedTruck.driverName} (${selectedTruck.driverRating}★) assigned`,
-        sub: `Operated by ${selectedTruck.transporterName}`,
-      },
-      {
+    const alerts: Array<{ tag: string; title: string; sub: string }> = [];
+    if (selectedTruck) {
+      alerts.push({
+        tag: 'SHIPMENT ACTIVE',
+        title: `${selectedTruck.originCity} → ${selectedTruck.destinationCity} (${selectedTruck.cargoWeightTons}T)`,
+        sub: `${selectedTruck.cargoMaterial} · Status: ${selectedTruck.status}`,
+      });
+    }
+    if (currentBill) {
+      alerts.push({
         tag: 'RAZORPAY BILL',
         title: `GST Invoice #${currentBill.invoiceId} ready for settlement`,
         sub: `Total: ₹${currentBill.totalPayableInr.toLocaleString('en-IN')} (5% GTA GST included)`,
-      },
-    ];
+      });
+    }
+    if (alerts.length === 0) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center space-y-1.5">
+          <div className="text-sm font-bold text-slate-900">No alerts yet</div>
+          <p className="text-xs text-slate-500">
+            Updates for your created shipments and bills will appear here.
+          </p>
+        </div>
+      );
+    }
     return (
       <div className="space-y-3">
         {alerts.map((a, i) => (
@@ -878,9 +1030,9 @@ export function ShipperMobileApp({
   }
 
   if (screen === 'PROFILE') {
-    const displayCompany = dbShipperProfile?.companyName || selectedTruck.shipperName;
-    const displayName = dbShipperProfile?.fullName || selectedTruck.shipperName;
-    const displayGstin = dbShipperProfile?.gstin || '27AABCC4491E1Z2';
+    const displayCompany = dbShipperProfile?.companyName || selectedTruck?.shipperName || 'Shipper Account';
+    const displayName = dbShipperProfile?.fullName || selectedTruck?.shipperName || '';
+    const displayGstin = dbShipperProfile?.gstin || '';
     return (
       <div className="space-y-4">
         <div className="bg-white rounded-2xl border border-slate-200/90 p-5 space-y-4">
@@ -982,7 +1134,7 @@ export function ShipperMobileApp({
             </button>
           </div>
 
-          {(onEditProfile || onChangeRole || onSignOut) && (
+          {(onEditProfile || onSignOut) && (
             <div className="pt-3 border-t border-slate-100 grid grid-cols-1 gap-2">
               {onEditProfile && (
                 <button
@@ -994,28 +1146,16 @@ export function ShipperMobileApp({
                   <span>{language === 'hi' ? 'प्रोफाइल विवरण संपादित करें' : 'Edit Profile Details'}</span>
                 </button>
               )}
-              <div className="grid grid-cols-2 gap-2">
-                {onChangeRole && (
-                  <button
-                    type="button"
-                    onClick={onChangeRole}
-                    className="min-h-[42px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5 text-teal-700" />
-                    <span>{language === 'hi' ? 'भूमिका बदलें' : 'Switch Role'}</span>
-                  </button>
-                )}
-                {onSignOut && (
-                  <button
-                    type="button"
-                    onClick={onSignOut}
-                    className="min-h-[42px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>{language === 'hi' ? 'साइन आउट' : 'Sign Out'}</span>
-                  </button>
-                )}
-              </div>
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="w-full min-h-[42px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{language === 'hi' ? 'साइन आउट' : 'Sign Out'}</span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1059,7 +1199,7 @@ export function ShipperMobileApp({
               SHIPPER DASHBOARD
             </span>
             <h2 className="text-base font-bold text-white mt-0.5">
-              {selectedTruck.shipperName}
+              {shipperLabel}
             </h2>
           </div>
           <button
@@ -1079,41 +1219,55 @@ export function ShipperMobileApp({
             <span>Create Shipment</span>
           </button>
           <button
-            onClick={() => onNavigate('LIVE_TRACKING')}
+            onClick={() => onNavigate('ACTIVE_SHIPMENTS')}
             className="min-h-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            <MapPin className="w-4 h-4 text-teal-400" />
-            <span>Track Live Cargo</span>
+            <Package className="w-4 h-4 text-teal-400" />
+            <span>My Shipments ({trucks.length})</span>
           </button>
         </div>
       </div>
 
-      {/* Active Shipment Summary Card */}
-      <div
-        onClick={() => onNavigate('LIVE_TRACKING')}
-        className="bg-white rounded-2xl border border-slate-200/90 p-4 space-y-2.5 cursor-pointer shadow-2xs"
-      >
-        <div className="flex items-center justify-between">
-          <span className="text-[10px] font-mono font-bold uppercase text-teal-700">
-            LIVE SHIPMENT · {selectedTruck.vehicleNumber}
-          </span>
-          <span className="font-mono text-xs font-bold text-slate-700">
-            {selectedTruck.progressPercent}% · {selectedTruck.etaText}
-          </span>
+      {/* Active Shipment Summary Card (only shown when user has created a shipment) */}
+      {selectedTruck ? (
+        <div
+          onClick={() => onNavigate('ACTIVE_SHIPMENTS')}
+          className="bg-white rounded-2xl border border-slate-200/90 p-4 space-y-2.5 cursor-pointer shadow-2xs"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-mono font-bold uppercase text-teal-700">
+              YOUR SHIPMENT · {selectedTruck.vehicleNumber}
+            </span>
+            <span className="font-mono text-xs font-bold text-slate-700">
+              ₹{selectedTruck.freightAmountInr.toLocaleString('en-IN')}
+            </span>
+          </div>
+          <div className="text-sm font-bold text-slate-900">
+            {selectedTruck.originCity} → {selectedTruck.destinationCity}
+          </div>
+          <div className="flex items-center justify-between text-xs text-slate-600 pt-1 border-t border-slate-100">
+            <span className="flex items-center gap-1 font-medium text-slate-800">
+              <Building2 className="w-3.5 h-3.5 text-teal-700" />
+              {selectedTruck.cargoMaterial} ({selectedTruck.cargoWeightTons}T)
+            </span>
+            <span className="font-mono text-[11px]">
+              {selectedTruck.driverName}
+            </span>
+          </div>
         </div>
-        <div className="text-sm font-bold text-slate-900">
-          {selectedTruck.originCity} → {selectedTruck.destinationCity}
+      ) : (
+        <div
+          onClick={() => onNavigate('CREATE_SHIPMENT')}
+          className="bg-white rounded-2xl border border-dashed border-slate-300 p-4 text-center space-y-1 cursor-pointer hover:border-teal-600 transition-colors"
+        >
+          <div className="text-xs font-bold text-slate-800">
+            No shipments created yet
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Tap &quot;Create Shipment&quot; to add your first load. Only your shipments will show here.
+          </p>
         </div>
-        <div className="flex items-center justify-between text-xs text-slate-600 pt-1 border-t border-slate-100">
-          <span className="flex items-center gap-1 font-medium text-slate-800">
-            <Building2 className="w-3.5 h-3.5 text-teal-700" />
-            {selectedTruck.transporterName}
-          </span>
-          <span className="font-mono text-[11px]">
-            Driver: {selectedTruck.driverName} ({selectedTruck.driverRating}★)
-          </span>
-        </div>
-      </div>
+      )}
 
       {/* 2x4 Mobile Icon Grid for All Shipper Sections */}
       <div>
@@ -1187,19 +1341,22 @@ export function TransporterMobileApp({
     isSimulating,
     onToggleSimulation,
     encodedPolylines,
-    onSwitchRole,
     onOpenLanguageModal,
     dbUserEmail,
     dbTransporterProfile,
     onEditProfile,
-    onChangeRole,
     onSignOut,
   } = props;
 
-  const activeRoute =
-    selectedTruck.routes.find((r) => r.id === selectedTruck.activeRouteId) ||
-    selectedTruck.routes[0];
+  const activeRoute = selectedTruck
+    ? selectedTruck.routes.find((r) => r.id === selectedTruck.activeRouteId) ||
+      selectedTruck.routes[0]
+    : null;
   const freeLeft = Math.max(0, 2 - ridesUsed);
+  const transporterLabel =
+    dbTransporterProfile?.companyName ||
+    selectedTruck?.transporterName ||
+    'Transporter Fleet';
 
   if (screen === 'AVAILABLE_LOADS' || screen === 'REQUESTS') {
     return (
@@ -1215,6 +1372,18 @@ export function TransporterMobileApp({
   }
 
   if (screen === 'MY_BOOKINGS') {
+    if (returnLoads.length === 0) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center space-y-1.5">
+          <div className="text-sm font-bold text-slate-900">
+            No return load bookings yet
+          </div>
+          <p className="text-xs text-slate-500">
+            Posted return loads are kept separate from regular shipments and will appear here once added.
+          </p>
+        </div>
+      );
+    }
     return (
       <div className="space-y-3">
         {returnLoads.map((load) => {
@@ -1230,7 +1399,7 @@ export function TransporterMobileApp({
                 <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 font-mono text-[10px] font-bold">
                   {bookedLoadIds.includes(load.id)
                     ? 'CONFIRMED BOOKING'
-                    : 'PRIORITY #1 MATCH'}
+                    : 'RETURN LOAD'}
                 </span>
                 <span className="font-mono text-xs font-bold text-slate-900">
                   ₹{load.offeredRateInr.toLocaleString('en-IN')}
@@ -1272,10 +1441,20 @@ export function TransporterMobileApp({
   }
 
   if (screen === 'TRUCKS') {
+    if (trucks.length === 0) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center space-y-1.5">
+          <div className="text-sm font-bold text-slate-900">No active fleet shipments yet</div>
+          <p className="text-xs text-slate-500">
+            Assigned shipments will appear here once created.
+          </p>
+        </div>
+      );
+    }
     return (
       <div className="space-y-3">
         {trucks.map((t) => {
-          const active = t.id === selectedTruck.id;
+          const active = selectedTruck?.id === t.id;
           return (
             <div
               key={t.id}
@@ -1294,7 +1473,7 @@ export function TransporterMobileApp({
                   </div>
                 </div>
                 <span className="font-mono text-xs font-bold text-slate-700">
-                  {t.capacityTons}T · Fuel {t.fuelLevelPercent}%
+                  {t.cargoWeightTons}T
                 </span>
               </div>
 
@@ -1308,16 +1487,9 @@ export function TransporterMobileApp({
               </div>
 
               <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectTruck(t.id);
-                    onSwitchRole('driver');
-                  }}
-                  className="text-xs font-semibold text-teal-700 hover:underline cursor-pointer"
-                >
-                  Driver: {t.driverName} ({t.driverRating}★) →
-                </button>
+                <span className="text-xs font-semibold text-slate-700">
+                  Driver: {t.driverName}
+                </span>
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
@@ -1337,6 +1509,13 @@ export function TransporterMobileApp({
   }
 
   if (screen === 'DRIVERS') {
+    if (!selectedTruck) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+          No active trip selected for driver assignment.
+        </div>
+      );
+    }
     return (
       <RAGAndDriverAdvisor
         truck={selectedTruck}
@@ -1350,6 +1529,13 @@ export function TransporterMobileApp({
   }
 
   if (screen === 'ACTIVE_TRIPS') {
+    if (!selectedTruck || !activeRoute) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+          No active trips right now.
+        </div>
+      );
+    }
     return (
       <div className="space-y-3.5">
         <div className="bg-white rounded-2xl border border-slate-200/90 p-3.5 space-y-2">
@@ -1374,7 +1560,7 @@ export function TransporterMobileApp({
           isSimulating={isSimulating}
           onToggleSimulation={onToggleSimulation}
           onOpenReturnLoadModal={() => onNavigate('AVAILABLE_LOADS')}
-          onOpenBillModal={() => onOpenBillModal(currentBill)}
+          onOpenBillModal={() => currentBill && onOpenBillModal(currentBill)}
           encodedPolylines={encodedPolylines}
         />
       </div>
@@ -1393,7 +1579,7 @@ export function TransporterMobileApp({
             ₹{totalRevenue.toLocaleString('en-IN')}
           </div>
           <div className="text-xs text-slate-300">
-            {selectedTruck.transporterName} · Instant Razorpay Settlement
+            {transporterLabel} · Instant Razorpay Settlement
           </div>
         </div>
 
@@ -1439,17 +1625,25 @@ export function TransporterMobileApp({
   }
 
   if (screen === 'NOTIFICATIONS') {
+    if (returnLoads.length === 0) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+          No return load alerts yet.
+        </div>
+      );
+    }
+    const topLoad = returnLoads[0];
     return (
       <div className="space-y-3">
         <div className="bg-white rounded-2xl border border-teal-600 p-4 space-y-1.5">
           <span className="text-[10px] font-mono font-bold text-teal-700">
-            PRIORITY #1 BACKHAUL ALERT
+            RETURN LOAD ALERT
           </span>
           <div className="text-xs font-bold text-slate-900">
-            Mumbai → Indore Return Load (₹46,000) Reserved First
+            {topLoad.originCity} → {topLoad.destinationCity} (₹{topLoad.offeredRateInr.toLocaleString('en-IN')})
           </div>
           <p className="text-xs text-slate-600">
-            Matched for {selectedTruck.vehicleNumber} ({selectedTruck.transporterName}) only 2.4 km from your Mumbai unloading bay.
+            {topLoad.material} ({topLoad.weightTons}T) · {topLoad.shipperCompany}
           </p>
         </div>
       </div>
@@ -1457,9 +1651,9 @@ export function TransporterMobileApp({
   }
 
   if (screen === 'PROFILE') {
-    const companyName = dbTransporterProfile?.companyName || selectedTruck.transporterName;
+    const companyName = dbTransporterProfile?.companyName || selectedTruck?.transporterName || 'Transporter Fleet';
     const ownerName = dbTransporterProfile?.ownerName || '';
-    const gstin = dbTransporterProfile?.gstin || currentBill.transporterGstin;
+    const gstin = dbTransporterProfile?.gstin || currentBill?.transporterGstin || '';
     return (
       <div className="bg-white rounded-2xl border border-slate-200/90 p-5 space-y-4">
         <div className="flex items-center gap-3.5">
@@ -1532,7 +1726,7 @@ export function TransporterMobileApp({
           </button>
         </div>
 
-        {(onEditProfile || onChangeRole || onSignOut) && (
+        {(onEditProfile || onSignOut) && (
           <div className="pt-3 border-t border-slate-100 grid grid-cols-1 gap-2">
             {onEditProfile && (
               <button
@@ -1544,28 +1738,16 @@ export function TransporterMobileApp({
                 <span>{language === 'hi' ? 'प्रोफाइल विवरण संपादित करें' : 'Edit Profile Details'}</span>
               </button>
             )}
-            <div className="grid grid-cols-2 gap-2">
-              {onChangeRole && (
-                <button
-                  type="button"
-                  onClick={onChangeRole}
-                  className="min-h-[42px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5 text-teal-700" />
-                  <span>{language === 'hi' ? 'भूमिका बदलें' : 'Switch Role'}</span>
-                </button>
-              )}
-              {onSignOut && (
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  className="min-h-[42px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>{language === 'hi' ? 'साइन आउट' : 'Sign Out'}</span>
-                </button>
-              )}
-            </div>
+            {onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="w-full min-h-[42px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{language === 'hi' ? 'साइन आउट' : 'Sign Out'}</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1609,7 +1791,7 @@ export function TransporterMobileApp({
               TRANSPORTER CONSOLE
             </span>
             <h2 className="text-base font-bold text-white mt-0.5">
-              {selectedTruck.transporterName}
+              {transporterLabel}
             </h2>
           </div>
           <button
@@ -1621,42 +1803,47 @@ export function TransporterMobileApp({
         </div>
 
         {/* Fleet Selector Pills */}
-        <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
-          {trucks.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => onSelectTruck(t.id)}
-              className={`px-3 py-1.5 rounded-xl font-mono text-xs font-semibold whitespace-nowrap cursor-pointer border ${
-                t.id === selectedTruck.id
-                  ? 'bg-teal-600 text-white border-teal-500'
-                  : 'bg-slate-800 text-slate-300 border-slate-700'
-              }`}
-            >
-              {t.vehicleNumber} ({t.originCity}→{t.destinationCity})
-            </button>
-          ))}
-        </div>
+        {trucks.length > 0 && (
+          <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+            {trucks.map((t) => (
+              <button
+                key={t.id}
+                onClick={() => onSelectTruck(t.id)}
+                className={`px-3 py-1.5 rounded-xl font-mono text-xs font-semibold whitespace-nowrap cursor-pointer border ${
+                  selectedTruck?.id === t.id
+                    ? 'bg-teal-600 text-white border-teal-500'
+                    : 'bg-slate-800 text-slate-300 border-slate-700'
+                }`}
+              >
+                {t.vehicleNumber} ({t.originCity}→{t.destinationCity})
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Priority Return Load Highlight Card */}
+      {/* Separate Return Load Summary Card */}
       <div
         onClick={() => onNavigate('AVAILABLE_LOADS')}
         className="bg-white rounded-2xl border-2 border-teal-700 p-4 space-y-2 cursor-pointer shadow-xs"
       >
         <div className="flex items-center justify-between">
           <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 font-mono text-[10px] font-bold">
-            ⚡ PRIORITY #1 RETURN LOAD
+            RETURN LOADS (SEPARATE)
           </span>
           <span className="font-mono text-xs font-bold text-teal-700">
-            ₹46,000 · 99% Match
+            {returnLoads.length} Posted
           </span>
         </div>
         <div className="text-sm font-bold text-slate-900">
-          {selectedTruck.destinationCity} → {selectedTruck.originCity} Backhaul Ready
+          {returnLoads.length > 0
+            ? `${returnLoads[0].originCity} → ${returnLoads[0].destinationCity} Return Load`
+            : 'No return loads posted yet'}
         </div>
         <p className="text-xs text-slate-600">
-          Notified first because {selectedTruck.vehicleNumber} is delivering{' '}
-          {selectedTruck.originCity} → {selectedTruck.destinationCity}. Tap to lock return load.
+          {returnLoads.length > 0
+            ? `Tap to view posted return loads separately from shipments.`
+            : 'Return loads are kept separate from regular shipments and appear only when posted.'}
         </p>
       </div>
 
@@ -1718,30 +1905,41 @@ export function DriverMobileApp({
     onToggleSimulation,
     onUpdateTruckStatus,
     encodedPolylines,
-    onSwitchRole,
     onOpenLanguageModal,
     dbUserEmail,
     dbDriverProfile,
     onEditProfile,
-    onChangeRole,
     onSignOut,
   } = props;
 
-  const activeRoute =
-    selectedTruck.routes.find((r) => r.id === selectedTruck.activeRouteId) ||
-    selectedTruck.routes[0];
+  const activeRoute = selectedTruck
+    ? selectedTruck.routes.find((r) => r.id === selectedTruck.activeRouteId) ||
+      selectedTruck.routes[0]
+    : null;
 
   const matchingReturnLoad =
-    returnLoads.find(
-      (l) =>
-        l.matchedForTruckId === selectedTruck.id ||
-        l.originCity.toLowerCase() ===
-          selectedTruck.destinationCity.toLowerCase()
-    ) || returnLoads[0];
+    returnLoads.length === 0
+      ? null
+      : returnLoads.find(
+          (l) =>
+            (selectedTruck && l.matchedForTruckId === selectedTruck.id) ||
+            (selectedTruck &&
+              l.originCity.toLowerCase() ===
+                selectedTruck.destinationCity.toLowerCase())
+        ) || returnLoads[0];
 
-  const isReturnBooked = bookedLoadIds.includes(matchingReturnLoad.id);
+  const isReturnBooked = matchingReturnLoad
+    ? bookedLoadIds.includes(matchingReturnLoad.id)
+    : false;
 
   if (screen === 'ASSIGNED_SHIPMENT') {
+    if (!selectedTruck) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+          No shipment assigned yet.
+        </div>
+      );
+    }
     return (
       <div className="bg-white rounded-2xl border border-slate-200/90 p-4 space-y-3.5">
         <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 font-mono text-[10px] font-bold">
@@ -1773,6 +1971,13 @@ export function DriverMobileApp({
   }
 
   if (screen === 'PICKUP_LOCATION' || screen === 'DESTINATION') {
+    if (!selectedTruck) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+          No pickup or destination assigned yet.
+        </div>
+      );
+    }
     return (
       <div className="space-y-3">
         <div className="bg-white rounded-2xl border border-slate-200/90 p-4 space-y-2">
@@ -1811,6 +2016,13 @@ export function DriverMobileApp({
   }
 
   if (screen === 'ROUTE_NAVIGATION') {
+    if (!selectedTruck || !activeRoute) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+          No active route assigned yet.
+        </div>
+      );
+    }
     return (
       <div className="space-y-3.5">
         <LiveFreightMap
@@ -1820,9 +2032,9 @@ export function DriverMobileApp({
           onProgressChange={onProgressChange}
           isSimulating={isSimulating}
           onToggleSimulation={onToggleSimulation}
-          priorityReturnLoad={matchingReturnLoad}
+          priorityReturnLoad={matchingReturnLoad ?? undefined}
           onOpenReturnLoadModal={() => onNavigate('RETURN_BACKHAUL')}
-          onOpenBillModal={() => onOpenBillModal(currentBill)}
+          onOpenBillModal={() => currentBill && onOpenBillModal(currentBill)}
           encodedPolylines={encodedPolylines}
         />
 
@@ -1877,6 +2089,13 @@ export function DriverMobileApp({
   }
 
   if (screen === 'TRIP_STATUS') {
+    if (!selectedTruck) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+          No active trip to update right now.
+        </div>
+      );
+    }
     return (
       <div className="space-y-3">
         <div className="bg-white rounded-2xl border border-slate-200/90 p-4 space-y-3">
@@ -1911,7 +2130,7 @@ export function DriverMobileApp({
           <button
             onClick={() => {
               onUpdateTruckStatus('EN_ROUTE', 100);
-              onOpenBillModal(currentBill);
+              if (currentBill) onOpenBillModal(currentBill);
             }}
             className="w-full min-h-[52px] p-3.5 rounded-xl bg-teal-700 text-white text-left flex items-center justify-between cursor-pointer"
           >
@@ -1926,6 +2145,13 @@ export function DriverMobileApp({
   }
 
   if (screen === 'TRIP_HISTORY' || screen === 'EARNINGS') {
+    if (!selectedTruck) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+          No completed trips or earnings yet.
+        </div>
+      );
+    }
     return (
       <div className="space-y-3">
         <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-1">
@@ -1946,30 +2172,41 @@ export function DriverMobileApp({
             <span className="text-xs font-bold text-slate-900">
               {selectedTruck.originCity} → {selectedTruck.destinationCity}
             </span>
-            <span className="font-mono text-xs text-teal-700 font-bold">
-              #{currentBill.invoiceId}
-            </span>
+            {currentBill && (
+              <span className="font-mono text-xs text-teal-700 font-bold">
+                #{currentBill.invoiceId}
+              </span>
+            )}
           </div>
           <div className="text-xs text-slate-500">
             Transporter: {selectedTruck.transporterName}
           </div>
-          <button
-            onClick={() => onOpenBillModal(currentBill)}
-            className="w-full min-h-[42px] rounded-xl bg-slate-900 text-white text-xs font-semibold cursor-pointer"
-          >
-            View Ride Bill & Razorpay Status
-          </button>
+          {currentBill && (
+            <button
+              onClick={() => onOpenBillModal(currentBill)}
+              className="w-full min-h-[42px] rounded-xl bg-slate-900 text-white text-xs font-semibold cursor-pointer"
+            >
+              View Ride Bill & Razorpay Status
+            </button>
+          )}
         </div>
       </div>
     );
   }
 
   if (screen === 'NOTIFICATIONS') {
+    if (!matchingReturnLoad) {
+      return (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+          No return load alerts yet.
+        </div>
+      );
+    }
     return (
       <div className="space-y-3">
         <div className="bg-white rounded-2xl border border-slate-200/90 p-4 space-y-1">
           <span className="text-[10px] font-mono font-bold text-teal-700">
-            RETURN LOAD ALERT WHILE TRAVELLING
+            RETURN LOAD ALERT
           </span>
           <div className="text-xs font-bold text-slate-900">
             {matchingReturnLoad.originCity} → {matchingReturnLoad.destinationCity} (₹
@@ -1984,8 +2221,8 @@ export function DriverMobileApp({
   }
 
   if (screen === 'PROFILE') {
-    const driverName = dbDriverProfile?.fullName || `Captain ${selectedTruck.driverName}`;
-    const vehicleNumber = dbDriverProfile?.vehicleNumber || selectedTruck.vehicleNumber;
+    const driverName = dbDriverProfile?.fullName || (selectedTruck ? `Captain ${selectedTruck.driverName}` : 'Driver Account');
+    const vehicleNumber = dbDriverProfile?.vehicleNumber || selectedTruck?.vehicleNumber || '';
     return (
       <div className="bg-white rounded-2xl border border-slate-200/90 p-5 space-y-4">
         <div className="flex items-center gap-3.5">
@@ -1994,14 +2231,18 @@ export function DriverMobileApp({
           </div>
           <div className="min-w-0">
             <div className="text-[11px] font-semibold text-amber-800">
-              ★ {selectedTruck.driverRating.toFixed(2)} {language === 'hi' ? 'ग्राहक रेटिंग' : 'Customer Rated'}
+              {selectedTruck
+                ? `★ ${selectedTruck.driverRating.toFixed(2)} ${language === 'hi' ? 'ग्राहक रेटिंग' : 'Customer Rated'}`
+                : language === 'hi'
+                ? 'सत्यापित ड्राइवर'
+                : 'Verified Driver'}
             </div>
             <h3 className="text-base font-bold text-slate-900 truncate mt-0.5">
               {driverName}
             </h3>
             <p className="text-xs text-slate-500 truncate">
               {vehicleNumber}
-              {dbUserEmail ? ` · ${dbUserEmail}` : ` · ${selectedTruck.transporterName}`}
+              {dbUserEmail ? ` · ${dbUserEmail}` : selectedTruck ? ` · ${selectedTruck.transporterName}` : ''}
             </p>
           </div>
         </div>
@@ -2055,7 +2296,7 @@ export function DriverMobileApp({
           </button>
         </div>
 
-        {(onEditProfile || onChangeRole || onSignOut) && (
+        {(onEditProfile || onSignOut) && (
           <div className="pt-3 border-t border-slate-100 grid grid-cols-1 gap-2">
             {onEditProfile && (
               <button
@@ -2067,28 +2308,16 @@ export function DriverMobileApp({
                 <span>{language === 'hi' ? 'प्रोफाइल विवरण संपादित करें' : 'Edit Profile Details'}</span>
               </button>
             )}
-            <div className="grid grid-cols-2 gap-2">
-              {onChangeRole && (
-                <button
-                  type="button"
-                  onClick={onChangeRole}
-                  className="min-h-[42px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5 text-teal-700" />
-                  <span>{language === 'hi' ? 'भूमिका बदलें' : 'Switch Role'}</span>
-                </button>
-              )}
-              {onSignOut && (
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  className="min-h-[42px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>{language === 'hi' ? 'साइन आउट' : 'Sign Out'}</span>
-                </button>
-              )}
-            </div>
+            {onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="w-full min-h-[42px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{language === 'hi' ? 'साइन आउट' : 'Sign Out'}</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -2099,148 +2328,174 @@ export function DriverMobileApp({
   return (
     <div className="space-y-4">
       {/* Current Trip Hero Card */}
-      <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-3 shadow-xs">
-        <div className="flex items-center justify-between">
+      {selectedTruck ? (
+        <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-3 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="px-2.5 py-0.5 rounded-full bg-teal-500/20 text-teal-300 font-mono text-[10px] font-semibold">
+              CURRENT TRIP · {selectedTruck.vehicleNumber}
+            </span>
+            <span className="font-mono text-xs text-amber-300 font-bold">
+              ★ {selectedTruck.driverRating.toFixed(2)}
+            </span>
+          </div>
+
+          <div>
+            <div className="text-base font-bold">
+              {selectedTruck.originCity} → {selectedTruck.destinationCity}
+            </div>
+            <div className="text-xs text-slate-300 mt-0.5 flex items-center gap-1.5">
+              <Building2 className="w-3.5 h-3.5 text-teal-400" />
+              <span>{selectedTruck.transporterName}</span>
+            </div>
+          </div>
+
+          {/* Pickup & Destination Compact Box */}
+          <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-slate-800/90 text-xs">
+            <div onClick={() => onNavigate('PICKUP_LOCATION')} className="cursor-pointer">
+              <div className="text-[10px] font-mono text-slate-400">PICKUP</div>
+              <div className="font-semibold text-white truncate">
+                {selectedTruck.originCity} Hub
+              </div>
+            </div>
+            <div onClick={() => onNavigate('DESTINATION')} className="cursor-pointer">
+              <div className="text-[10px] font-mono text-slate-400">
+                DESTINATION
+              </div>
+              <div className="font-semibold text-teal-300 truncate">
+                {selectedTruck.destinationCity} ({selectedTruck.etaText})
+              </div>
+            </div>
+          </div>
+
+          {/* 1-Tap Trip Status Buttons */}
+          <div className="grid grid-cols-3 gap-2 pt-1">
+            <button
+              onClick={() => onUpdateTruckStatus('EN_ROUTE')}
+              className={`min-h-[42px] rounded-xl text-[11px] font-semibold cursor-pointer ${
+                selectedTruck.status === 'EN_ROUTE' &&
+                selectedTruck.progressPercent < 100
+                  ? 'bg-teal-600 text-white'
+                  : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              Driving
+            </button>
+            <button
+              onClick={() => onUpdateTruckStatus('STAYING_AT_HALT')}
+              className={`min-h-[42px] rounded-xl text-[11px] font-semibold cursor-pointer ${
+                selectedTruck.status === 'STAYING_AT_HALT'
+                  ? 'bg-amber-400 text-slate-900 font-bold'
+                  : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              Halted
+            </button>
+            <button
+              onClick={() => {
+                onUpdateTruckStatus('EN_ROUTE', 100);
+                if (currentBill) onOpenBillModal(currentBill);
+              }}
+              className="min-h-[42px] rounded-xl bg-slate-800 hover:bg-teal-700 text-white text-[11px] font-semibold cursor-pointer"
+            >
+              Complete
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="bg-slate-900 text-white rounded-2xl p-5 space-y-1.5 shadow-xs">
           <span className="px-2.5 py-0.5 rounded-full bg-teal-500/20 text-teal-300 font-mono text-[10px] font-semibold">
-            CURRENT TRIP · {selectedTruck.vehicleNumber}
+            DRIVER COCKPIT
           </span>
-          <span className="font-mono text-xs text-amber-300 font-bold">
-            ★ {selectedTruck.driverRating.toFixed(2)}
-          </span>
-        </div>
-
-        <div>
-          <div className="text-base font-bold">
-            {selectedTruck.originCity} → {selectedTruck.destinationCity}
+          <div className="text-base font-bold pt-1">
+            {dbDriverProfile?.fullName || 'No active trip assigned yet'}
           </div>
-          <div className="text-xs text-slate-300 mt-0.5 flex items-center gap-1.5">
-            <Building2 className="w-3.5 h-3.5 text-teal-400" />
-            <span>{selectedTruck.transporterName}</span>
-          </div>
-        </div>
-
-        {/* Pickup & Destination Compact Box */}
-        <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-slate-800/90 text-xs">
-          <div onClick={() => onNavigate('PICKUP_LOCATION')} className="cursor-pointer">
-            <div className="text-[10px] font-mono text-slate-400">PICKUP</div>
-            <div className="font-semibold text-white truncate">
-              {selectedTruck.originCity} Hub
-            </div>
-          </div>
-          <div onClick={() => onNavigate('DESTINATION')} className="cursor-pointer">
-            <div className="text-[10px] font-mono text-slate-400">
-              DESTINATION
-            </div>
-            <div className="font-semibold text-teal-300 truncate">
-              {selectedTruck.destinationCity} ({selectedTruck.etaText})
-            </div>
-          </div>
-        </div>
-
-        {/* 1-Tap Trip Status Buttons */}
-        <div className="grid grid-cols-3 gap-2 pt-1">
-          <button
-            onClick={() => onUpdateTruckStatus('EN_ROUTE')}
-            className={`min-h-[42px] rounded-xl text-[11px] font-semibold cursor-pointer ${
-              selectedTruck.status === 'EN_ROUTE' &&
-              selectedTruck.progressPercent < 100
-                ? 'bg-teal-600 text-white'
-                : 'bg-slate-800 text-slate-300'
-            }`}
-          >
-            Driving
-          </button>
-          <button
-            onClick={() => onUpdateTruckStatus('STAYING_AT_HALT')}
-            className={`min-h-[42px] rounded-xl text-[11px] font-semibold cursor-pointer ${
-              selectedTruck.status === 'STAYING_AT_HALT'
-                ? 'bg-amber-400 text-slate-900 font-bold'
-                : 'bg-slate-800 text-slate-300'
-            }`}
-          >
-            Halted
-          </button>
-          <button
-            onClick={() => {
-              onUpdateTruckStatus('EN_ROUTE', 100);
-              onOpenBillModal(currentBill);
-            }}
-            className="min-h-[42px] rounded-xl bg-slate-800 hover:bg-teal-700 text-white text-[11px] font-semibold cursor-pointer"
-          >
-            Complete
-          </button>
-        </div>
-      </div>
-
-      {/* PROMINENT RETURN LOAD / BACKHAUL CARD WHILE TRAVELLING */}
-      <div className="bg-white rounded-2xl border-2 border-teal-700 p-4 space-y-3 shadow-xs">
-        <div className="flex items-center justify-between">
-          <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 font-mono text-[10px] font-bold">
-            ⚡ RETURN LOAD WHILE TRAVELLING
-          </span>
-          <span className="font-mono text-xs font-bold text-teal-700">
-            {matchingReturnLoad.aiMatchScore}% AI Match
-          </span>
-        </div>
-
-        <div>
-          <div className="text-sm font-bold text-slate-900">
-            {matchingReturnLoad.originCity} → {matchingReturnLoad.destinationCity} Return Load
-          </div>
-          <p className="text-xs text-slate-600 mt-0.5">
-            Since you are travelling {selectedTruck.originCity} →{' '}
-            {selectedTruck.destinationCity}, this{' '}
-            <strong>
-              {matchingReturnLoad.originCity} → {matchingReturnLoad.destinationCity}
-            </strong>{' '}
-            load is reserved for you just {matchingReturnLoad.deadheadKmFromDrop} km from your drop point.
+          <p className="text-xs text-slate-300">
+            Assigned shipments will appear here once dispatched.
           </p>
         </div>
+      )}
 
-        <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs font-mono">
-          <span className="font-bold text-slate-900">
-            ₹{matchingReturnLoad.offeredRateInr.toLocaleString('en-IN')}
-          </span>
-          <span className="text-slate-600">
-            {matchingReturnLoad.weightTons}T · {matchingReturnLoad.shipperCompany.split(' ')[0]}
-          </span>
+      {/* SEPARATE RETURN LOAD CARD (Only shows real posted return loads) */}
+      {matchingReturnLoad ? (
+        <div className="bg-white rounded-2xl border-2 border-teal-700 p-4 space-y-3 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 font-mono text-[10px] font-bold">
+              RETURN LOAD (SEPARATE)
+            </span>
+            <span className="font-mono text-xs font-bold text-teal-700">
+              {matchingReturnLoad.aiMatchScore}% Match
+            </span>
+          </div>
+
+          <div>
+            <div className="text-sm font-bold text-slate-900">
+              {matchingReturnLoad.originCity} → {matchingReturnLoad.destinationCity} Return Load
+            </div>
+            <p className="text-xs text-slate-600 mt-0.5">
+              {matchingReturnLoad.material} · Pickup at {matchingReturnLoad.originHub}
+            </p>
+          </div>
+
+          <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs font-mono">
+            <span className="font-bold text-slate-900">
+              ₹{matchingReturnLoad.offeredRateInr.toLocaleString('en-IN')}
+            </span>
+            <span className="text-slate-600">
+              {matchingReturnLoad.weightTons}T · {matchingReturnLoad.shipperCompany.split(' ')[0]}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              onClick={() =>
+                onBookReturnLoad({
+                  id: matchingReturnLoad.id,
+                  routeLabel: `${matchingReturnLoad.originCity} → ${matchingReturnLoad.destinationCity}`,
+                  rateInr: matchingReturnLoad.offeredRateInr,
+                  shipper: matchingReturnLoad.shipperCompany,
+                })
+              }
+              disabled={isReturnBooked}
+              className={`min-h-[44px] rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                isReturnBooked
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-teal-700 text-white'
+              }`}
+            >
+              {isReturnBooked ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Accepted</span>
+                </>
+              ) : (
+                <span>Accept Return Load</span>
+              )}
+            </button>
+
+            <button
+              onClick={() => onNavigate('RETURN_BACKHAUL')}
+              className="min-h-[44px] rounded-xl bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer"
+            >
+              All Return Loads
+            </button>
+          </div>
         </div>
-
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            onClick={() =>
-              onBookReturnLoad({
-                id: matchingReturnLoad.id,
-                routeLabel: `${matchingReturnLoad.originCity} → ${matchingReturnLoad.destinationCity}`,
-                rateInr: matchingReturnLoad.offeredRateInr,
-                shipper: matchingReturnLoad.shipperCompany,
-              })
-            }
-            disabled={isReturnBooked}
-            className={`min-h-[44px] rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
-              isReturnBooked
-                ? 'bg-emerald-600 text-white'
-                : 'bg-teal-700 text-white'
-            }`}
-          >
-            {isReturnBooked ? (
-              <>
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Accepted</span>
-              </>
-            ) : (
-              <span>Accept Return Load</span>
-            )}
-          </button>
-
-          <button
-            onClick={() => onNavigate('RETURN_BACKHAUL')}
-            className="min-h-[44px] rounded-xl bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer"
-          >
-            All Return Loads
-          </button>
+      ) : (
+        <div
+          onClick={() => onNavigate('RETURN_BACKHAUL')}
+          className="bg-white rounded-2xl border border-dashed border-slate-300 p-4 space-y-1 cursor-pointer"
+        >
+          <span className="text-[10px] font-mono font-bold text-teal-700">
+            RETURN LOADS (SEPARATE)
+          </span>
+          <div className="text-xs font-bold text-slate-800">
+            No return loads posted yet
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Return loads stay separate from assigned shipments and appear only when posted.
+          </p>
         </div>
-      </div>
+      )}
 
       {/* Driver Quick Navigation Grid */}
       <div className="grid grid-cols-2 gap-2.5">

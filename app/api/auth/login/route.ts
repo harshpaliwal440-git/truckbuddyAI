@@ -4,6 +4,9 @@ import {
   authenticateLocalUser,
   getUserWithProfile,
   isSupabaseConfigError,
+  isAccountProviderMismatchError,
+  normalizePhoneNumber,
+  normalizeEmailAddress,
 } from '@/src/db/users.ts';
 
 export async function POST(req: Request) {
@@ -41,9 +44,23 @@ export async function POST(req: Request) {
       {
         error:
           method === 'phone'
-            ? 'Please enter your mobile number and password.'
+            ? 'Please enter your 10-digit mobile number and password.'
             : 'Please enter your Gmail/email and password.',
       },
+      { status: 400 }
+    );
+  }
+
+  if (method === 'phone' && !normalizePhoneNumber(identifier)) {
+    return NextResponse.json(
+      { error: 'Mobile number must be exactly 10 digits (starting with 6-9, numbers only).' },
+      { status: 400 }
+    );
+  }
+
+  if (method === 'email' && !normalizeEmailAddress(identifier)) {
+    return NextResponse.json(
+      { error: 'Please enter a valid Gmail or email address.' },
       { status: 400 }
     );
   }
@@ -85,6 +102,9 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ token, session }, { status: 200 });
   } catch (error: unknown) {
+    if (isAccountProviderMismatchError(error)) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     if (isSupabaseConfigError(error)) {
       return NextResponse.json({ error: error.message }, { status: 503 });
     }

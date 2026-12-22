@@ -8,6 +8,28 @@ import { hashPassword, verifyPassword } from '../lib/auth-server.ts';
 
 export { SupabaseConfigError, isSupabaseConfigError };
 
+export class RoleLockedError extends Error {
+  constructor(message = 'Your account role is permanently locked and cannot be switched.') {
+    super(message);
+    this.name = 'RoleLockedError';
+  }
+}
+
+export function isRoleLockedError(err: unknown): err is Error {
+  return err instanceof Error && err.name === 'RoleLockedError';
+}
+
+export class AccountProviderMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AccountProviderMismatchError';
+  }
+}
+
+export function isAccountProviderMismatchError(err: unknown): err is Error {
+  return err instanceof Error && err.name === 'AccountProviderMismatchError';
+}
+
 export type AppRole = 'driver' | 'transporter' | 'shipper';
 
 export interface SanitizedUser {
@@ -204,7 +226,11 @@ function mapShipperRow(row: RawShipperRow): ShipperProfileRecord {
 }
 
 function rethrowDbError(context: string, error: unknown): never {
-  if (isSupabaseConfigError(error)) {
+  if (
+    isSupabaseConfigError(error) ||
+    isRoleLockedError(error) ||
+    isAccountProviderMismatchError(error)
+  ) {
     throw error;
   }
   if (error && typeof error === 'object') {
@@ -260,7 +286,9 @@ function rethrowDbError(context: string, error: unknown): never {
 }
 
 export function normalizePhoneNumber(raw: string): string | null {
-  const stripped = raw.replace(/[\s\-().]/g, '');
+  const trimmed = raw.trim();
+  if (!trimmed || /[a-zA-Z]/.test(trimmed)) return null;
+  const stripped = trimmed.replace(/[\s\-().]/g, '');
   if (/^[6-9]\d{9}$/.test(stripped)) {
     return `+91${stripped}`;
   }
@@ -271,9 +299,6 @@ export function normalizePhoneNumber(raw: string): string | null {
     return `+${stripped}`;
   }
   if (/^\+91[6-9]\d{9}$/.test(stripped)) {
-    return stripped;
-  }
-  if (/^\+[1-9]\d{7,14}$/.test(stripped)) {
     return stripped;
   }
   return null;
@@ -410,14 +435,23 @@ export async function registerLocalUser(input: {
 
       const { data: existing, error: lookupError } = await supabase
         .from('users')
-        .select('id')
+        .select('id, auth_provider')
         .eq('email', normalizedEmail)
-        .eq('auth_provider', 'email')
+        .in('auth_provider', ['email', 'google'])
+        .limit(1)
         .maybeSingle();
 
       if (lookupError) throw lookupError;
 
       if (existing) {
+        if (existing.auth_provider === 'google') {
+          return {
+            ok: false,
+            code: 'CONFLICT',
+            message:
+              'This Gmail is already registered with Google Sign-In. Please click "Continue with Google".',
+          };
+        }
         return {
           ok: false,
           code: 'CONFLICT',
@@ -441,7 +475,16 @@ export async function registerLocalUser(input: {
         updated_at: nowIso,
       });
 
-      if (insertError) throw insertError;
+      if (insertError) {
+        if (insertError.code === '23505') {
+          return {
+            ok: false,
+            code: 'CONFLICT',
+            message: 'An account with this email already exists. Please sign in.',
+          };
+        }
+        throw insertError;
+      }
       return { ok: true, uid };
     }
 
@@ -450,7 +493,7 @@ export async function registerLocalUser(input: {
       return {
         ok: false,
         code: 'INVALID',
-        message: 'Please enter a valid 10-digit mobile number.',
+        message: 'Please enter a valid 10-digit Indian mobile number.',
       };
     }
 
@@ -488,7 +531,17 @@ export async function registerLocalUser(input: {
       updated_at: nowIso,
     });
 
-    if (insertError) throw insertError;
+    if (insertError) {
+      if (insertError.code === '23505') {
+        return {
+          ok: false,
+          code: 'CONFLICT',
+          message:
+            'An account with this mobile number already exists. Please sign in.',
+        };
+      }
+      throw insertError;
+    }
     return { ok: true, uid };
   } catch (error) {
     rethrowDbError('Failed to register Supabase user', error);
@@ -515,7 +568,21 @@ export async function authenticateLocalUser(input: {
         .maybeSingle();
 
       if (error) throw error;
-      if (!user || !user.password_hash) return null;
+      if (!user) {
+        const { data: googleUser } = await supabase
+          .from('users')
+          .select('id')
+          .eq('email', normalizedEmail)
+          .eq('auth_provider', 'google')
+          .maybeSingle();
+        if (googleUser) {
+          throw new AccountProviderMismatchError(
+            'This Gmail account uses Google Sign-In. Please click "Continue with Google".'
+          );
+        }
+        return null;
+      }
+      if (!user.password_hash) return null;
       if (!verifyPassword(input.password, user.password_hash)) return null;
       return user.uid;
     }
@@ -601,13 +668,24 @@ export async function setUserRole(
     const supabase = getSupabaseAdmin();
     const { data: existing, error: userError } = await supabase
       .from('users')
-      .select('id')
+      .select('id, role, onboarding_completed')
       .eq('uid', uid)
       .maybeSingle();
 
     if (userError) throw userError;
     if (!existing) {
       throw new Error('User record not found.');
+    }
+
+    if (existing.role && existing.role !== role) {
+      throw new RoleLockedError(
+        'Your account role is permanently locked and cannot be switched.'
+      );
+    }
+    if (role === null) {
+      throw new RoleLockedError(
+        'Role cannot be cleared once assigned to your account.'
+      );
     }
 
     let hasRoleProfile = false;
@@ -695,13 +773,18 @@ export async function saveDriverOnboarding(
     const supabase = getSupabaseAdmin();
     const { data: user, error: userError } = await supabase
       .from('users')
-      .select('id, phone')
+      .select('id, phone, role')
       .eq('uid', uid)
       .maybeSingle();
 
     if (userError) throw userError;
     if (!user) {
       throw new Error('User record not found.');
+    }
+    if (user.role && user.role !== 'driver') {
+      throw new RoleLockedError(
+        'Your account role is permanently locked and cannot be changed to Driver.'
+      );
     }
 
     const nowIso = new Date().toISOString();
@@ -751,13 +834,18 @@ export async function saveTransporterOnboarding(
     const supabase = getSupabaseAdmin();
     const { data: user, error: userError } = await supabase
       .from('users')
-      .select('id, phone')
+      .select('id, phone, role')
       .eq('uid', uid)
       .maybeSingle();
 
     if (userError) throw userError;
     if (!user) {
       throw new Error('User record not found.');
+    }
+    if (user.role && user.role !== 'transporter') {
+      throw new RoleLockedError(
+        'Your account role is permanently locked and cannot be changed to Transporter.'
+      );
     }
 
     const nowIso = new Date().toISOString();
@@ -807,13 +895,18 @@ export async function saveShipperOnboarding(
     const supabase = getSupabaseAdmin();
     const { data: user, error: userError } = await supabase
       .from('users')
-      .select('id, phone')
+      .select('id, phone, role')
       .eq('uid', uid)
       .maybeSingle();
 
     if (userError) throw userError;
     if (!user) {
       throw new Error('User record not found.');
+    }
+    if (user.role && user.role !== 'shipper') {
+      throw new RoleLockedError(
+        'Your account role is permanently locked and cannot be changed to Shipper.'
+      );
     }
 
     const nowIso = new Date().toISOString();
@@ -862,13 +955,18 @@ export async function updateShipperMembership(
     const supabase = getSupabaseAdmin();
     const { data: user, error: userError } = await supabase
       .from('users')
-      .select('id')
+      .select('id, role')
       .eq('uid', uid)
       .maybeSingle();
 
     if (userError) throw userError;
     if (!user) {
       throw new Error('User record not found.');
+    }
+    if (user.role !== 'shipper') {
+      throw new RoleLockedError(
+        'Only Shipper accounts can update Shipper membership plans.'
+      );
     }
 
     const { error: updateError } = await supabase

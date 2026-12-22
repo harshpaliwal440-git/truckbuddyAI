@@ -3,6 +3,7 @@ import { verifyBearerRequest } from '@/src/lib/auth-server.ts';
 import {
   updateShipperMembership,
   isSupabaseConfigError,
+  isRoleLockedError,
 } from '@/src/db/users.ts';
 
 const PLAN_RIDES: Record<'STANDARD' | 'PREMIUM' | 'GOLD', number> = {
@@ -43,6 +44,9 @@ export async function POST(req: Request) {
     const updated = await updateShipperMembership(decoded.uid, plan, rides);
     return NextResponse.json(updated);
   } catch (error: unknown) {
+    if (isRoleLockedError(error)) {
+      return NextResponse.json({ error: error.message }, { status: 403 });
+    }
     if (isSupabaseConfigError(error)) {
       return NextResponse.json({ error: error.message }, { status: 503 });
     }

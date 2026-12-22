@@ -50,9 +50,9 @@ ${JSON.stringify(availableReturnLoads, null, 2)}
 Task:
 1. Analyze how completing the delivery from ${pointA} to ${pointB} positions this truck for priority return load notification from ${pointB} (or nearby satellite hubs within 35km) back to ${pointA} (or nearby industrial estates).
 2. Generate a priority notification headline and concise executive briefing explaining why this transporter is notified FIRST before open-market brokers.
-3. Evaluate and rank 3 concrete return load opportunities from ${pointB} (or nearby hub) back to ${pointA} (include existing candidate loads if they match ${pointB}->${pointA}, and generate realistic Indian industrial backhaul loads if custom cities were chosen).
+3. Evaluate and rank ONLY the real candidate return loads listed above. NEVER invent, fabricate, or create fictional shipments, companies, or load IDs. If the candidate list is empty, return an empty recommendations array and explain that no real return loads are currently posted on ${pointB} -> ${pointA}.
 4. Provide weather & flood corridor guidance for the return leg (${pointB} -> ${pointA}) so the driver avoids waterlogging or ghat bottlenecks.
-5. Calculate round-trip efficiency metrics (deadhead km saved, net return profit in INR, empty-mile reduction %, and fuel saved in litres).`;
+5. Calculate estimated round-trip efficiency metrics ONLY from actual matching candidate loads (return 0 for all metrics if candidate list is empty).`;
 
     const response = await ai.models.generateContent({
       model: 'gemini-2.5-flash',
@@ -170,66 +170,59 @@ function buildDeterministicPrediction(
   vehicleNumber: string,
   truckType: string,
   capacityTons: number,
-  _availableLoads: unknown[]
+  availableLoads: unknown[]
 ) {
+  const realLoads = Array.isArray(availableLoads)
+    ? (availableLoads as Array<Record<string, unknown>>)
+    : [];
+
+  const recommendations = realLoads.map((l, idx) => ({
+    loadId: String(l.id ?? `RET-${idx + 1}`),
+    pickupCityAndHub: `${String(l.originCity ?? pointB)} · ${String(l.originHub ?? 'Pickup Hub')}`,
+    dropCityAndHub: `${String(l.destinationCity ?? pointA)} · ${String(l.destinationHub ?? 'Delivery Hub')}`,
+    isNearbyHubMatch: idx > 0,
+    shipperCompany: String(l.shipperCompany ?? 'Shipper'),
+    cargoMaterial: String(l.material ?? 'Freight Cargo'),
+    weightTons: Number(l.weightTons ?? 0),
+    offeredRateInr: Number(l.offeredRateInr ?? 0),
+    deadheadKmFromDrop: Number(l.deadheadKmFromDrop ?? 0),
+    matchScore: Number(l.aiMatchScore ?? 95),
+    turnaroundWindow: String(l.pickupWindow ?? 'Ready for pickup'),
+    whyNotifiedFirst: String(
+      l.aiPredictiveNote ?? `Posted return load for ${pointB} → ${pointA}.`
+    ),
+    recommendedHighway: 'Recommended corridor route',
+  }));
+
+  if (recommendations.length === 0) {
+    return {
+      priorityHeadline: `No return loads posted yet for ${pointB} → ${pointA}`,
+      executiveBriefing: `Your ${truckType} (${vehicleNumber}, ${capacityTons}T) currently has zero posted return loads on ${pointB} → ${pointA}. New return loads will appear here only when posted.`,
+      weatherReturnAdvisory: `Corridor monitoring ready for ${pointB} → ${pointA}.`,
+      efficiencyMetrics: {
+        deadheadKmSaved: 0,
+        estimatedNetProfitBoostInr: 0,
+        roundTripUtilizationPercent: 0,
+        fuelSavedLitres: 0,
+      },
+      recommendations: [],
+      source: 'deterministic-empty',
+      analyzedAt: new Date().toISOString(),
+    };
+  }
+
   return {
-    priorityHeadline: `Priority #1 Backhaul Alert: 3 Verified Return Loads from ${pointB} → ${pointA} Locked for ${vehicleNumber}`,
-    executiveBriefing: `Because your ${truckType} (${vehicleNumber}) is completing an outbound ${pointA} → ${pointB} delivery, SwiftHaul AI has placed you first in queue for ${pointB} → ${pointA} return shipments. Taking the top Bhiwandi match eliminates 598 km of empty return running and boosts round-trip margin by 44%.`,
-    weatherReturnAdvisory: `Take NH-48 (Vapi–Saputara elevated bypass) on the ${pointB} → ${pointA} return leg to avoid heavy rain & waterlogging at Kasara Ghat (NH-160).`,
+    priorityHeadline: `${recommendations.length} Posted Return Load${recommendations.length === 1 ? '' : 's'} for ${pointB} → ${pointA}`,
+    executiveBriefing: `Showing only posted return loads matched for ${vehicleNumber} (${pointA} → ${pointB} outbound).`,
+    weatherReturnAdvisory: `Verify live weather checkpoints before departing ${pointB} toward ${pointA}.`,
     efficiencyMetrics: {
-      deadheadKmSaved: 596,
-      estimatedNetProfitBoostInr: 34800,
-      roundTripUtilizationPercent: 98,
-      fuelSavedLitres: 152,
+      deadheadKmSaved: 0,
+      estimatedNetProfitBoostInr: 0,
+      roundTripUtilizationPercent: 0,
+      fuelSavedLitres: 0,
     },
-    recommendations: [
-      {
-        loadId: 'RET-MUM-IND-901',
-        pickupCityAndHub: `${pointB} · Bhiwandi Logistics Park (2.4 km from drop)`,
-        dropCityAndHub: `${pointA} · Pithampur Auto Cluster Sector 3`,
-        isNearbyHubMatch: false,
-        shipperCompany: 'Godrej & Boyce Industrial Freight',
-        cargoMaterial: 'Sealed Appliance Compressors & Copper Coils',
-        weightTons: Math.min(15.8, capacityTons),
-        offeredRateInr: 46000,
-        deadheadKmFromDrop: 2.4,
-        matchScore: 99,
-        turnaroundWindow: 'Pickup 1h 15m after unloading',
-        whyNotifiedFirst: `Exact corridor inverse (${pointB} → ${pointA}) with bay-to-bay proximity (2.4 km deadhead) and matching ${capacityTons}T container spec.`,
-        recommendedHighway: 'NH-48 → Saputara → NH-52 (Flood-Free)',
-      },
-      {
-        loadId: 'RET-MUM-IND-902',
-        pickupCityAndHub: `${pointB} · JNPT Nhava Sheva CFS Sector 4`,
-        dropCityAndHub: `${pointA} · Sanwer Road Industrial Estate`,
-        isNearbyHubMatch: false,
-        shipperCompany: 'Tata Chemicals Import Desk',
-        cargoMaterial: 'Palletized Food-Grade Polymers',
-        weightTons: Math.min(17.2, capacityTons),
-        offeredRateInr: 44200,
-        deadheadKmFromDrop: 34.0,
-        matchScore: 94,
-        turnaroundWindow: 'Pickup Tomorrow 06:00 IST',
-        whyNotifiedFirst: `Verified outbound ${pointA} fleet operator; priority port gate pass pre-cleared.`,
-        recommendedHighway: 'NH-48 → Vapi → Sendhwa → NH-52',
-      },
-      {
-        loadId: 'RET-NEAR-904',
-        pickupCityAndHub: `Vapi GIDC (Corridor En-Route Hub near ${pointB})`,
-        dropCityAndHub: `Dewas Industrial Area (28 km from ${pointA})`,
-        isNearbyHubMatch: true,
-        shipperCompany: 'Aarti Industries Chemical Logistics',
-        cargoMaterial: 'Drummed Specialty Agro-Intermediates',
-        weightTons: Math.min(16.0, capacityTons),
-        offeredRateInr: 41800,
-        deadheadKmFromDrop: 18.5,
-        matchScore: 91,
-        turnaroundWindow: 'Flexible 4-hour loading window along return highway',
-        whyNotifiedFirst: `Zero-detour en-route pickup along the weather-safe NH-48 corridor back toward ${pointA}.`,
-        recommendedHighway: 'NH-48 → NH-52 Direct',
-      },
-    ],
-    source: 'deterministic-fallback',
+    recommendations,
+    source: 'posted-loads-only',
     analyzedAt: new Date().toISOString(),
   };
 }

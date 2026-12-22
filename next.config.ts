@@ -22,12 +22,16 @@ const nextConfig = (phase: string): NextConfig => ({
     ],
   },
   output: 'standalone',
+  outputFileTracingRoot: process.cwd(),
   serverExternalPackages: ['@supabase/supabase-js', 'firebase-admin', '@google/genai'],
   outputFileTracingExcludes: {
     '*': [
       'node_modules/typescript/**',
       'node_modules/firebase-tools/**',
       'node_modules/drizzle-kit/**',
+      'node_modules/drizzle-orm/**',
+      'node_modules/pg/**',
+      'node_modules/@types/**',
       'node_modules/eslint/**',
       'node_modules/@swc/**',
       '.next-dev/**',

@@ -24,7 +24,22 @@ import {
   signInWithGoogle,
   signInWithCredentials,
   logOut,
+  getFriendlyAuthError,
 } from '@/src/lib/firebase.ts';
+import {
+  sanitizeIndianPhone,
+  isValidIndianPhone,
+  sanitizeEmail,
+  isValidEmail,
+  sanitizeLettersOnly,
+  sanitizeGstin,
+  isValidGstin,
+  sanitizeAlphaNumDash,
+  sanitizeBoundedIntString,
+  allowDigitsKeyDown,
+  sanitizeCorridorText,
+  sanitizeCompanyText,
+} from '@/lib/validators.ts';
 
 export type AppRole = 'driver' | 'transporter' | 'shipper';
 
@@ -95,7 +110,6 @@ interface AuthOnboardingFlowProps {
   onCancelEditProfile: () => void;
   onSelectLanguageModal: () => void;
   onSelectRole: (role: AppRole) => Promise<void>;
-  onResetRoleSelection: () => Promise<void>;
   onSubmitOnboarding: (
     role: AppRole,
     formData: Record<string, string | number>
@@ -111,7 +125,6 @@ export default function AuthOnboardingFlow({
   onCancelEditProfile,
   onSelectLanguageModal,
   onSelectRole,
-  onResetRoleSelection,
   onSubmitOnboarding,
   errorBanner,
 }: AuthOnboardingFlowProps) {
@@ -129,18 +142,59 @@ export default function AuthOnboardingFlow({
   const [roleBusy, setRoleBusy] = useState<AppRole | null>(null);
   const [submitBusy, setSubmitBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [demoMessage, setDemoMessage] = useState<string | null>(null);
+
+  async function handleProvisionAndFillDemo(
+    role: AppRole,
+    email: string
+  ) {
+    setLocalError(null);
+    setDemoMessage(null);
+    setDemoBusy(true);
+    try {
+      const setupRes = await fetch('/api/demo/setup', { method: 'POST' });
+      const setupData = (await setupRes.json()) as { error?: string };
+      if (!setupRes.ok) {
+        setLocalError(
+          setupData.error ||
+            'Could not initialize demo accounts. Please run supabase/truckbuddy_full_schema.sql in Supabase first.'
+        );
+        return;
+      }
+      setAuthMode('login');
+      setAuthMethod('email');
+      setIdentifierInput(email);
+      setPasswordInput('DemoPassword@123');
+      setDemoMessage(
+        `Demo ${role} credentials ready (${email}). Signing in via Supabase...`
+      );
+      await signInWithCredentials({
+        mode: 'login',
+        method: 'email',
+        identifier: email,
+        password: 'DemoPassword@123',
+      });
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Demo login failed.'
+      );
+    } finally {
+      setDemoBusy(false);
+    }
+  }
 
   const dbUser = sessionData?.user ?? null;
   const activeRole = dbUser?.role ?? null;
   const defaultName = sessionData?.user?.displayName || '';
-  const defaultPhone = sessionData?.user?.phone || '';
+  const defaultPhone = sanitizeIndianPhone(sessionData?.user?.phone || '');
 
   // Driver form state
   const [dFullName, setDFullName] = useState(
     sessionData?.driverProfile?.fullName || defaultName
   );
   const [dPhone, setDPhone] = useState(
-    sessionData?.driverProfile?.phone || defaultPhone
+    sanitizeIndianPhone(sessionData?.driverProfile?.phone || defaultPhone)
   );
   const [dLicenseNo, setDLicenseNo] = useState(
     sessionData?.driverProfile?.licenseNumber || ''
@@ -155,10 +209,10 @@ export default function AuthOnboardingFlow({
     sessionData?.driverProfile?.vehicleNumber || ''
   );
   const [dHomeCity, setDHomeCity] = useState(
-    sessionData?.driverProfile?.homeCity || 'Mumbai'
+    sessionData?.driverProfile?.homeCity || ''
   );
   const [dEmergency, setDEmergency] = useState(
-    sessionData?.driverProfile?.emergencyContact || ''
+    sanitizeIndianPhone(sessionData?.driverProfile?.emergencyContact || '')
   );
 
   // Transporter form state
@@ -169,7 +223,7 @@ export default function AuthOnboardingFlow({
     sessionData?.transporterProfile?.companyName || ''
   );
   const [tPhone, setTPhone] = useState(
-    sessionData?.transporterProfile?.phone || defaultPhone
+    sanitizeIndianPhone(sessionData?.transporterProfile?.phone || defaultPhone)
   );
   const [tFleetSize, setTFleetSize] = useState(
     String(sessionData?.transporterProfile?.fleetSize ?? 4)
@@ -181,10 +235,10 @@ export default function AuthOnboardingFlow({
     sessionData?.transporterProfile?.permitNumber || ''
   );
   const [tCorridor, setTCorridor] = useState(
-    sessionData?.transporterProfile?.operatingCorridor || 'Mumbai ↔ Pune'
+    sessionData?.transporterProfile?.operatingCorridor || ''
   );
   const [tBaseCity, setTBaseCity] = useState(
-    sessionData?.transporterProfile?.baseCity || 'Mumbai'
+    sessionData?.transporterProfile?.baseCity || ''
   );
 
   // Shipper form state
@@ -195,7 +249,7 @@ export default function AuthOnboardingFlow({
     sessionData?.shipperProfile?.companyName || ''
   );
   const [sPhone, setSPhone] = useState(
-    sessionData?.shipperProfile?.phone || defaultPhone
+    sanitizeIndianPhone(sessionData?.shipperProfile?.phone || defaultPhone)
   );
   const [sGstin, setSGstin] = useState(
     sessionData?.shipperProfile?.gstin || ''
@@ -204,20 +258,55 @@ export default function AuthOnboardingFlow({
     sessionData?.shipperProfile?.cargoCategory || 'Industrial Machinery'
   );
   const [sDispatchCity, setSDispatchCity] = useState(
-    sessionData?.shipperProfile?.dispatchCity || 'Mumbai'
+    sessionData?.shipperProfile?.dispatchCity || ''
   );
 
   async function handleCredentialSubmit(e: React.FormEvent) {
     e.preventDefault();
     setLocalError(null);
+
+    if (authMethod === 'phone') {
+      const digits = sanitizeIndianPhone(identifierInput);
+      if (!isValidIndianPhone(digits)) {
+        setLocalError(
+          isHi
+            ? 'कृपया ठीक 10 अंकों का वैध मोबाइल नंबर दर्ज करें (6-9 से शुरू, केवल अंक)।'
+            : 'Please enter a valid 10-digit mobile number (starting with 6-9, digits only).'
+        );
+        return;
+      }
+    } else if (!isValidEmail(identifierInput)) {
+      setLocalError(
+        isHi
+          ? 'कृपया एक वैध Gmail या ईमेल पता दर्ज करें।'
+          : 'Please enter a valid Gmail or email address.'
+      );
+      return;
+    }
+
+    if (passwordInput.length < 6 || passwordInput.length > 128) {
+      setLocalError(
+        isHi
+          ? 'पासवर्ड 6 से 128 अक्षरों के बीच होना चाहिए।'
+          : 'Password must be between 6 and 128 characters.'
+      );
+      return;
+    }
+
     setAuthActionBusy(true);
     try {
       await signInWithCredentials({
         mode: authMode,
         method: authMethod,
-        identifier: identifierInput.trim(),
+        identifier:
+          authMethod === 'phone'
+            ? sanitizeIndianPhone(identifierInput)
+            : sanitizeEmail(identifierInput),
         password: passwordInput,
-        displayName: authMode === 'register' ? nameInput.trim() : undefined,
+        displayName:
+          authMode === 'register'
+            ? sanitizeLettersOnly(nameInput, 100).trim()
+            : undefined,
       });
     } catch (err: unknown) {
       setLocalError(
@@ -234,17 +323,7 @@ export default function AuthOnboardingFlow({
     try {
       await signInWithGoogle();
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : 'Sign-in failed. Please try again.';
-      if (msg.includes('popup-closed-by-user')) {
-        setLocalError(
-          isHi
-            ? 'साइन-इन पॉपअप बंद हो गया। कृपया पुनः प्रयास करें।'
-            : 'Sign-in popup was closed. Please try again.'
-        );
-      } else {
-        setLocalError(msg);
-      }
+      setLocalError(getFriendlyAuthError(err, isHi));
     } finally {
       setAuthActionBusy(false);
     }
@@ -268,38 +347,126 @@ export default function AuthOnboardingFlow({
     e.preventDefault();
     if (!activeRole) return;
     setLocalError(null);
+
+    if (activeRole === 'driver') {
+      if (!isValidIndianPhone(dPhone)) {
+        setLocalError(
+          isHi
+            ? 'ड्राइवर मोबाइल नंबर ठीक 10 अंकों का होना चाहिए (6-9 से शुरू)।'
+            : 'Mobile number must be exactly 10 digits (starting with 6-9).'
+        );
+        return;
+      }
+      if (!isValidIndianPhone(dEmergency)) {
+        setLocalError(
+          isHi
+            ? 'आपातकालीन संपर्क नंबर ठीक 10 अंकों का होना चाहिए (6-9 से शुरू)।'
+            : 'Emergency contact must be exactly 10 digits (starting with 6-9).'
+        );
+        return;
+      }
+      const exp = Number(dExpYears);
+      if (!dExpYears || !Number.isInteger(exp) || exp < 0 || exp > 60) {
+        setLocalError(
+          isHi
+            ? 'अनुभव वर्ष 0 से 60 के बीच एक पूर्ण संख्या होनी चाहिए।'
+            : 'Experience must be a whole number between 0 and 60 years.'
+        );
+        return;
+      }
+      if (dLicenseNo.length < 8) {
+        setLocalError(
+          isHi
+            ? 'कृपया वैध ड्राइविंग लाइसेंस नंबर दर्ज करें (कम से कम 8 अक्षर/अंक)।'
+            : 'Please enter a valid Driving License number (8-25 characters).'
+        );
+        return;
+      }
+      if (dVehicleNo.length < 6) {
+        setLocalError(
+          isHi
+            ? 'कृपया वैध ट्रक नंबर दर्ज करें (जैसे: MH-04-DK-4821)।'
+            : 'Please enter a valid Vehicle Number (e.g. MH-04-DK-4821).'
+        );
+        return;
+      }
+    } else if (activeRole === 'transporter') {
+      if (!isValidIndianPhone(tPhone)) {
+        setLocalError(
+          isHi
+            ? 'मोबाइल नंबर ठीक 10 अंकों का होना चाहिए (6-9 से शुरू)।'
+            : 'Business phone must be exactly 10 digits (starting with 6-9).'
+        );
+        return;
+      }
+      const fleet = Number(tFleetSize);
+      if (!tFleetSize || !Number.isInteger(fleet) || fleet < 1 || fleet > 5000) {
+        setLocalError(
+          isHi
+            ? 'फ्लीट आकार 1 से 5000 के बीच एक पूर्ण संख्या होनी चाहिए।'
+            : 'Fleet size must be a whole number between 1 and 5000.'
+        );
+        return;
+      }
+      if (!isValidGstin(tGstin)) {
+        setLocalError(
+          isHi
+            ? 'कृपया वैध 15-अक्षरीय GSTIN दर्ज करें (जैसे: 27AABCS1429B1Z5)।'
+            : 'Please enter a valid 15-character GSTIN (e.g. 27AABCS1429B1Z5).'
+        );
+        return;
+      }
+    } else if (activeRole === 'shipper') {
+      if (!isValidIndianPhone(sPhone)) {
+        setLocalError(
+          isHi
+            ? 'मोबाइल नंबर ठीक 10 अंकों का होना चाहिए (6-9 से शुरू)।'
+            : 'Business phone must be exactly 10 digits (starting with 6-9).'
+        );
+        return;
+      }
+      if (sGstin.trim() && !isValidGstin(sGstin)) {
+        setLocalError(
+          isHi
+            ? 'कृपया वैध 15-अक्षरीय GSTIN दर्ज करें या इसे खाली छोड़ें।'
+            : 'Please enter a valid 15-character GSTIN or leave it blank.'
+        );
+        return;
+      }
+    }
+
     setSubmitBusy(true);
     try {
       if (activeRole === 'driver') {
         await onSubmitOnboarding('driver', {
-          fullName: dFullName,
+          fullName: dFullName.trim(),
           phone: dPhone,
           licenseNumber: dLicenseNo,
           licenseType: dLicenseType,
-          experienceYears: Number(dExpYears) || 1,
+          experienceYears: Number(dExpYears),
           vehicleNumber: dVehicleNo,
-          homeCity: dHomeCity,
+          homeCity: dHomeCity.trim(),
           emergencyContact: dEmergency,
         });
       } else if (activeRole === 'transporter') {
         await onSubmitOnboarding('transporter', {
-          ownerName: tOwnerName,
-          companyName: tCompanyName,
+          ownerName: tOwnerName.trim(),
+          companyName: tCompanyName.trim(),
           phone: tPhone,
-          fleetSize: Number(tFleetSize) || 1,
+          fleetSize: Number(tFleetSize),
           gstin: tGstin,
           permitNumber: tPermitNo,
-          operatingCorridor: tCorridor,
-          baseCity: tBaseCity,
+          operatingCorridor: tCorridor.trim(),
+          baseCity: tBaseCity.trim(),
         });
       } else if (activeRole === 'shipper') {
         await onSubmitOnboarding('shipper', {
-          fullName: sFullName,
-          companyName: sCompanyName,
+          fullName: sFullName.trim(),
+          companyName: sCompanyName.trim(),
           phone: sPhone,
           gstin: sGstin,
           cargoCategory: sCargoCategory,
-          dispatchCity: sDispatchCity,
+          dispatchCity: sDispatchCity.trim(),
         });
       }
     } catch (err: unknown) {
@@ -474,8 +641,11 @@ export default function AuthOnboardingFlow({
                       </label>
                       <input
                         type="text"
+                        maxLength={100}
                         value={nameInput}
-                        onChange={(e) => setNameInput(e.target.value)}
+                        onChange={(e) =>
+                          setNameInput(sanitizeLettersOnly(e.target.value, 100))
+                        }
                         placeholder={
                           isHi ? 'जैसे: विक्रम राठौड़' : 'e.g. Vikram Rathore'
                         }
@@ -486,21 +656,38 @@ export default function AuthOnboardingFlow({
 
                   {authMethod === 'phone' ? (
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        {isHi ? 'मोबाइल नंबर *' : 'Mobile Number *'}
-                      </label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[11px] font-semibold text-slate-600">
+                          {isHi ? 'मोबाइल नंबर (10 अंक) *' : 'Mobile Number (10 digits) *'}
+                        </label>
+                        <span
+                          className={`text-[10px] font-mono font-semibold ${
+                            identifierInput.length === 10
+                              ? 'text-emerald-700'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {identifierInput.length}/10
+                        </span>
+                      </div>
                       <div className="flex items-center h-11 rounded-xl border border-slate-200 focus-within:border-teal-600 overflow-hidden bg-white">
                         <span className="px-3 h-full flex items-center bg-slate-50 border-r border-slate-200 text-xs font-semibold text-slate-700 select-none">
                           +91
                         </span>
                         <input
                           type="tel"
-                          inputMode="tel"
+                          inputMode="numeric"
+                          pattern="[6-9][0-9]{9}"
+                          maxLength={10}
+                          autoComplete="tel-national"
                           required
                           value={identifierInput}
-                          onChange={(e) => setIdentifierInput(e.target.value)}
-                          placeholder="98765 43210"
-                          className="flex-1 h-full px-3 text-xs text-slate-900 focus:outline-none"
+                          onKeyDown={allowDigitsKeyDown}
+                          onChange={(e) =>
+                            setIdentifierInput(sanitizeIndianPhone(e.target.value))
+                          }
+                          placeholder="9876543210"
+                          className="flex-1 h-full px-3 text-xs font-mono tracking-wider text-slate-900 focus:outline-none"
                         />
                       </div>
                     </div>
@@ -513,9 +700,13 @@ export default function AuthOnboardingFlow({
                         <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
                         <input
                           type="email"
+                          maxLength={180}
+                          autoComplete="email"
                           required
                           value={identifierInput}
-                          onChange={(e) => setIdentifierInput(e.target.value)}
+                          onChange={(e) =>
+                            setIdentifierInput(sanitizeEmail(e.target.value))
+                          }
                           placeholder="name@gmail.com"
                           className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
                         />
@@ -614,6 +805,65 @@ export default function AuthOnboardingFlow({
                     {isHi ? 'Google से जारी रखें' : 'Continue with Google'}
                   </span>
                 </button>
+
+                {/* Real Supabase Evaluation Demo Accounts */}
+                <div className="pt-3 border-t border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-mono uppercase tracking-wider font-bold text-teal-800">
+                      {isHi ? 'मूल्यांकन डेमो खाते (Supabase)' : 'Evaluation Demo Accounts (Supabase)'}
+                    </span>
+                    <span className="text-[10px] text-slate-400">Real DB Auth</span>
+                  </div>
+                  {demoMessage && (
+                    <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 font-medium">
+                      {demoMessage}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={demoBusy || authActionBusy}
+                      onClick={() =>
+                        void handleProvisionAndFillDemo(
+                          'shipper',
+                          'shipper.demo@truckbuddy.ai'
+                        )
+                      }
+                      className="min-h-[38px] px-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      Shipper Demo
+                    </button>
+                    <button
+                      type="button"
+                      disabled={demoBusy || authActionBusy}
+                      onClick={() =>
+                        void handleProvisionAndFillDemo(
+                          'transporter',
+                          'transporter.demo@truckbuddy.ai'
+                        )
+                      }
+                      className="min-h-[38px] px-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      Transporter
+                    </button>
+                    <button
+                      type="button"
+                      disabled={demoBusy || authActionBusy}
+                      onClick={() =>
+                        void handleProvisionAndFillDemo(
+                          'driver',
+                          'driver.demo@truckbuddy.ai'
+                        )
+                      }
+                      className="min-h-[38px] px-2 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-900 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      Driver Demo
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-slate-500 leading-snug">
+                    Creates &amp; signs in real Supabase accounts with locked roles, fleet truck <span className="font-mono font-semibold">MP09HH8821</span>, and zero pre-generated shipments.
+                  </p>
+                </div>
               </div>
             </div>
           ) : !activeRole ? (
@@ -630,8 +880,8 @@ export default function AuthOnboardingFlow({
                 </h1>
                 <p className="text-xs text-slate-600">
                   {isHi
-                    ? 'नीचे दिए गए तीन विकल्पों में से एक चुनें। आपको केवल उसी भूमिका का कॉकपिट दिखाया जाएगा।'
-                    : 'Choose one of the three options below. Only the cockpit for your selected role will be displayed.'}
+                    ? 'नीचे दिए गए तीन विकल्पों में से एक चुनें। सुरक्षा के लिए, एक बार चुनी गई भूमिका खाते के साथ स्थायी रूप से लॉक हो जाती है।'
+                    : 'Choose one of the three options below. For security, your selected role is permanently locked to your account and cannot be switched later.'}
                 </p>
               </div>
 
@@ -727,25 +977,25 @@ export default function AuthOnboardingFlow({
           ) : (
             /* STEP 3: ROLE-SPECIFIC ONBOARDING FORM */
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={
-                    editingProfile ? onCancelEditProfile : onResetRoleSelection
-                  }
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>
-                    {editingProfile
-                      ? isHi
-                        ? 'कॉकपिट पर लौटें'
-                        : 'Back to Cockpit'
-                      : isHi
-                      ? 'भूमिका बदलें'
-                      : 'Change Role'}
-                  </span>
-                </button>
+              <div className="flex items-center justify-between gap-2">
+                {editingProfile ? (
+                  <button
+                    type="button"
+                    onClick={onCancelEditProfile}
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>{isHi ? 'कॉकपिट पर लौटें' : 'Back to Cockpit'}</span>
+                  </button>
+                ) : (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
+                    <Lock className="w-3 h-3 text-teal-700" />
+                    <span>
+                      {isHi ? 'भूमिका लॉक' : 'Role Locked'}:{' '}
+                      <span className="capitalize">{activeRole}</span>
+                    </span>
+                  </div>
+                )}
                 <span className="text-xs font-semibold text-teal-700">
                   {activeRole === 'driver'
                     ? isHi
@@ -795,8 +1045,11 @@ export default function AuthOnboardingFlow({
                       <input
                         type="text"
                         required
+                        maxLength={100}
                         value={dFullName}
-                        onChange={(e) => setDFullName(e.target.value)}
+                        onChange={(e) =>
+                          setDFullName(sanitizeLettersOnly(e.target.value, 100))
+                        }
                         placeholder="e.g. Vikram Rathore"
                         className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
                       />
@@ -804,29 +1057,41 @@ export default function AuthOnboardingFlow({
                     <div className="grid grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          {isHi ? 'मोबाइल नंबर *' : 'Mobile Number *'}
+                          {isHi ? 'मोबाइल नंबर (10 अंक) *' : 'Mobile (10 digits) *'}
                         </label>
                         <input
                           type="tel"
+                          inputMode="numeric"
+                          pattern="[6-9][0-9]{9}"
+                          maxLength={10}
                           required
                           value={dPhone}
-                          onChange={(e) => setDPhone(e.target.value)}
-                          placeholder="+91 98765 43210"
-                          className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
+                          onKeyDown={allowDigitsKeyDown}
+                          onChange={(e) =>
+                            setDPhone(sanitizeIndianPhone(e.target.value))
+                          }
+                          placeholder="9876543210"
+                          className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 focus:outline-none focus:border-teal-600"
                         />
                       </div>
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          {isHi ? 'अनुभव (वर्ष) *' : 'Experience (Years) *'}
+                          {isHi ? 'अनुभव (0-60 वर्ष) *' : 'Experience (Years) *'}
                         </label>
                         <input
-                          type="number"
-                          min={0}
-                          max={60}
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={2}
                           required
                           value={dExpYears}
-                          onChange={(e) => setDExpYears(e.target.value)}
-                          className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
+                          onKeyDown={allowDigitsKeyDown}
+                          onChange={(e) =>
+                            setDExpYears(
+                              sanitizeBoundedIntString(e.target.value, 2, 60)
+                            )
+                          }
+                          placeholder="3"
+                          className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 focus:outline-none focus:border-teal-600"
                         />
                       </div>
                     </div>
@@ -839,8 +1104,11 @@ export default function AuthOnboardingFlow({
                       <input
                         type="text"
                         required
+                        maxLength={25}
                         value={dLicenseNo}
-                        onChange={(e) => setDLicenseNo(e.target.value)}
+                        onChange={(e) =>
+                          setDLicenseNo(sanitizeAlphaNumDash(e.target.value, 25))
+                        }
                         placeholder="MH-02-20190048123"
                         className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono uppercase text-slate-900 focus:outline-none focus:border-teal-600"
                       />
@@ -873,8 +1141,11 @@ export default function AuthOnboardingFlow({
                         <input
                           type="text"
                           required
+                          maxLength={15}
                           value={dVehicleNo}
-                          onChange={(e) => setDVehicleNo(e.target.value)}
+                          onChange={(e) =>
+                            setDVehicleNo(sanitizeAlphaNumDash(e.target.value, 15))
+                          }
                           placeholder="MH-04-DK-4821"
                           className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono uppercase text-slate-900 focus:outline-none focus:border-teal-600"
                         />
@@ -888,23 +1159,32 @@ export default function AuthOnboardingFlow({
                         <input
                           type="text"
                           required
+                          maxLength={60}
                           value={dHomeCity}
-                          onChange={(e) => setDHomeCity(e.target.value)}
-                          placeholder="Mumbai"
+                          onChange={(e) =>
+                            setDHomeCity(sanitizeLettersOnly(e.target.value, 60))
+                          }
+                          placeholder="e.g. Mumbai"
                           className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
                         />
                       </div>
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          {isHi ? 'आपातकालीन संपर्क *' : 'Emergency Contact *'}
+                          {isHi ? 'आपातकालीन नंबर (10 अंक) *' : 'Emergency (10 digits) *'}
                         </label>
                         <input
                           type="tel"
+                          inputMode="numeric"
+                          pattern="[6-9][0-9]{9}"
+                          maxLength={10}
                           required
                           value={dEmergency}
-                          onChange={(e) => setDEmergency(e.target.value)}
-                          placeholder="+91 98201 11223"
-                          className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
+                          onKeyDown={allowDigitsKeyDown}
+                          onChange={(e) =>
+                            setDEmergency(sanitizeIndianPhone(e.target.value))
+                          }
+                          placeholder="9820111223"
+                          className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 focus:outline-none focus:border-teal-600"
                         />
                       </div>
                     </div>
@@ -920,8 +1200,11 @@ export default function AuthOnboardingFlow({
                       <input
                         type="text"
                         required
+                        maxLength={100}
                         value={tOwnerName}
-                        onChange={(e) => setTOwnerName(e.target.value)}
+                        onChange={(e) =>
+                          setTOwnerName(sanitizeLettersOnly(e.target.value, 100))
+                        }
                         placeholder="e.g. Rajesh Verma"
                         className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
                       />
@@ -935,8 +1218,11 @@ export default function AuthOnboardingFlow({
                       <input
                         type="text"
                         required
+                        maxLength={120}
                         value={tCompanyName}
-                        onChange={(e) => setTCompanyName(e.target.value)}
+                        onChange={(e) =>
+                          setTCompanyName(sanitizeCompanyText(e.target.value, 120))
+                        }
                         placeholder="e.g. Sahyadri Express Logistics"
                         className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
                       />
@@ -944,15 +1230,21 @@ export default function AuthOnboardingFlow({
                     <div className="grid grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          {isHi ? 'मोबाइल नंबर *' : 'Business Phone *'}
+                          {isHi ? 'मोबाइल नंबर (10 अंक) *' : 'Business Phone *'}
                         </label>
                         <input
                           type="tel"
+                          inputMode="numeric"
+                          pattern="[6-9][0-9]{9}"
+                          maxLength={10}
                           required
                           value={tPhone}
-                          onChange={(e) => setTPhone(e.target.value)}
-                          placeholder="+91 98200 12345"
-                          className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
+                          onKeyDown={allowDigitsKeyDown}
+                          onChange={(e) =>
+                            setTPhone(sanitizeIndianPhone(e.target.value))
+                          }
+                          placeholder="9820012345"
+                          className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 focus:outline-none focus:border-teal-600"
                         />
                       </div>
                       <div>
@@ -960,26 +1252,33 @@ export default function AuthOnboardingFlow({
                           {isHi ? 'फ्लीट में ट्रक संख्या *' : 'Fleet Size (Trucks) *'}
                         </label>
                         <input
-                          type="number"
-                          min={1}
-                          max={5000}
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
                           required
                           value={tFleetSize}
-                          onChange={(e) => setTFleetSize(e.target.value)}
-                          className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
+                          onKeyDown={allowDigitsKeyDown}
+                          onChange={(e) =>
+                            setTFleetSize(
+                              sanitizeBoundedIntString(e.target.value, 4, 5000)
+                            )
+                          }
+                          placeholder="4"
+                          className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 focus:outline-none focus:border-teal-600"
                         />
                       </div>
                     </div>
                     <div className="grid grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          GSTIN *
+                          GSTIN (15 chars) *
                         </label>
                         <input
                           type="text"
                           required
+                          maxLength={15}
                           value={tGstin}
-                          onChange={(e) => setTGstin(e.target.value)}
+                          onChange={(e) => setTGstin(sanitizeGstin(e.target.value))}
                           placeholder="27AABCS1429B1Z5"
                           className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono uppercase text-slate-900 focus:outline-none focus:border-teal-600"
                         />
@@ -991,8 +1290,11 @@ export default function AuthOnboardingFlow({
                         <input
                           type="text"
                           required
+                          maxLength={25}
                           value={tPermitNo}
-                          onChange={(e) => setTPermitNo(e.target.value)}
+                          onChange={(e) =>
+                            setTPermitNo(sanitizeAlphaNumDash(e.target.value, 25))
+                          }
                           placeholder="NP-MH-2026-884"
                           className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono uppercase text-slate-900 focus:outline-none focus:border-teal-600"
                         />
@@ -1006,8 +1308,11 @@ export default function AuthOnboardingFlow({
                         <input
                           type="text"
                           required
+                          maxLength={100}
                           value={tCorridor}
-                          onChange={(e) => setTCorridor(e.target.value)}
+                          onChange={(e) =>
+                            setTCorridor(sanitizeCorridorText(e.target.value, 100))
+                          }
                           placeholder="Mumbai ↔ Pune"
                           className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
                         />
@@ -1019,9 +1324,12 @@ export default function AuthOnboardingFlow({
                         <input
                           type="text"
                           required
+                          maxLength={60}
                           value={tBaseCity}
-                          onChange={(e) => setTBaseCity(e.target.value)}
-                          placeholder="Mumbai"
+                          onChange={(e) =>
+                            setTBaseCity(sanitizeLettersOnly(e.target.value, 60))
+                          }
+                          placeholder="e.g. Mumbai"
                           className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
                         />
                       </div>
@@ -1038,8 +1346,11 @@ export default function AuthOnboardingFlow({
                       <input
                         type="text"
                         required
+                        maxLength={100}
                         value={sFullName}
-                        onChange={(e) => setSFullName(e.target.value)}
+                        onChange={(e) =>
+                          setSFullName(sanitizeLettersOnly(e.target.value, 100))
+                        }
                         placeholder="e.g. Ananya Deshmukh"
                         className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
                       />
@@ -1051,8 +1362,11 @@ export default function AuthOnboardingFlow({
                       <input
                         type="text"
                         required
+                        maxLength={120}
                         value={sCompanyName}
-                        onChange={(e) => setSCompanyName(e.target.value)}
+                        onChange={(e) =>
+                          setSCompanyName(sanitizeCompanyText(e.target.value, 120))
+                        }
                         placeholder="e.g. Chakan Auto Components"
                         className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
                       />
@@ -1060,25 +1374,32 @@ export default function AuthOnboardingFlow({
                     <div className="grid grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          {isHi ? 'मोबाइल नंबर *' : 'Business Phone *'}
+                          {isHi ? 'मोबाइल नंबर (10 अंक) *' : 'Business Phone *'}
                         </label>
                         <input
                           type="tel"
+                          inputMode="numeric"
+                          pattern="[6-9][0-9]{9}"
+                          maxLength={10}
                           required
                           value={sPhone}
-                          onChange={(e) => setSPhone(e.target.value)}
-                          placeholder="+91 98111 22334"
-                          className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
+                          onKeyDown={allowDigitsKeyDown}
+                          onChange={(e) =>
+                            setSPhone(sanitizeIndianPhone(e.target.value))
+                          }
+                          placeholder="9811122334"
+                          className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 focus:outline-none focus:border-teal-600"
                         />
                       </div>
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          {isHi ? 'GSTIN (वैकल्पिक)' : 'GSTIN (Optional)'}
+                          {isHi ? 'GSTIN (वैकल्पिक, 15)' : 'GSTIN (Optional, 15)'}
                         </label>
                         <input
                           type="text"
+                          maxLength={15}
                           value={sGstin}
-                          onChange={(e) => setSGstin(e.target.value)}
+                          onChange={(e) => setSGstin(sanitizeGstin(e.target.value))}
                           placeholder="27AABCC4491E1Z2"
                           className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs font-mono uppercase text-slate-900 focus:outline-none focus:border-teal-600"
                         />
@@ -1114,9 +1435,12 @@ export default function AuthOnboardingFlow({
                         <input
                           type="text"
                           required
+                          maxLength={60}
                           value={sDispatchCity}
-                          onChange={(e) => setSDispatchCity(e.target.value)}
-                          placeholder="Mumbai"
+                          onChange={(e) =>
+                            setSDispatchCity(sanitizeLettersOnly(e.target.value, 60))
+                          }
+                          placeholder="e.g. Mumbai"
                           className="w-full h-11 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
                         />
                       </div>
