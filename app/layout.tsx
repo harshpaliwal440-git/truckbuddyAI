@@ -22,18 +22,18 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'TruckBuddy — Smart Freight, RAG Routing & AI Backhaul',
+  title: 'TruckBuddy AI — Smart Freight, RAG Routing & AI Backhaul',
   description:
     'Minimalist logistics platform for Transporters, Shippers, and Drivers with live truck tracking, RAG highway intelligence, AI driver selection, Razorpay payments, and instant bills.',
   openGraph: {
-    title: 'TruckBuddy — Smart Freight, RAG Routing & AI Backhaul',
+    title: 'TruckBuddy AI — Smart Freight, RAG Routing & AI Backhaul',
     description:
       'Minimalist logistics platform for Transporters, Shippers, and Drivers with live truck tracking, RAG highway intelligence, AI driver selection, Razorpay payments, and instant bills.',
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'TruckBuddy — Smart Freight, RAG Routing & AI Backhaul',
+    title: 'TruckBuddy AI — Smart Freight, RAG Routing & AI Backhaul',
     description:
       'Minimalist logistics platform for Transporters, Shippers, and Drivers with live truck tracking, RAG highway intelligence, AI driver selection, Razorpay payments, and instant bills.',
   },

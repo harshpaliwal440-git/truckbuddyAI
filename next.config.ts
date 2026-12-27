@@ -33,7 +33,6 @@ const nextConfig = (phase: string): NextConfig => ({
       'node_modules/pg/**',
       'node_modules/@types/**',
       'node_modules/eslint/**',
-      'node_modules/@swc/**',
       '.next-dev/**',
     ],
   },

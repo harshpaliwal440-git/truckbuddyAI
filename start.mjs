@@ -17,14 +17,18 @@ function copyDirIfPresent(src, dest) {
   fs.cpSync(src, dest, { recursive: true, force: true });
 }
 
-function prepareStandaloneAssets() {
+function prepareStandaloneAssets(forceCopy = false) {
   if (!fs.existsSync(standaloneServer)) return;
-  copyDirIfPresent(staticSrc, staticDest);
-  copyDirIfPresent(publicSrc, publicDest);
+  if (forceCopy || !fs.existsSync(staticDest)) {
+    copyDirIfPresent(staticSrc, staticDest);
+  }
+  if (forceCopy || !fs.existsSync(publicDest)) {
+    copyDirIfPresent(publicSrc, publicDest);
+  }
 }
 
 if (process.argv.includes('--prepare-only')) {
-  prepareStandaloneAssets();
+  prepareStandaloneAssets(true);
   process.exit(0);
 }
 
